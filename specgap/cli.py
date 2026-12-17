@@ -377,10 +377,15 @@ def format_handoff(handoff: Handoff, item: Feedback | None = None) -> str:
             lines.append(f"  probe: {item.probe_type}")
         if item.confidence is not None:
             lines.append(f"  probe confidence: {item.confidence:.2f}")
+    sentence = "nearest" if "Nearest sentence, not a decision" in handoff.prompt else "match"
     lines += [
         f"  classification: {handoff.classification}",
         f"  winning_spec: {handoff.winning_spec_id or '-'}",
-        f"  match: {handoff.winning_text or '-'}",
+        f"  {sentence}: {handoff.winning_text or '-'}",
+    ]
+    if handoff.attached is not None:
+        lines.append(f"  also: {handoff.attached.spec_id} {handoff.attached.text}")
+    lines += [
         f"  score: {handoff.score:.3f}",
         f"  routed_to: {handoff.routed_to}",
         f"  considered: {', '.join(handoff.considered_specs) or '-'}",

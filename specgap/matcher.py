@@ -6,7 +6,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from specgap.embedder import Embedder, cosine
-from specgap.models import ROUTES, Feedback, Handoff, Spec
+from specgap.models import ROUTES, AttachedLine, Feedback, Handoff, Spec, SpecLine
 from specgap.registry import active_specs
 
 Kind = Literal["acceptance", "non_goal", "intent"]
@@ -62,17 +62,35 @@ def page_path(url: str) -> str:
 
 def covers(spec: Spec, page_url: str | None) -> bool:
     if page_url is None or not page_url.strip():
-        return True
+        return False
     path = page_path(page_url)
-    return any(_page_match(page, path) for page in spec.pages)
+    patterns = list(spec.pages)
+    for line in (*spec.acceptance_criteria, *spec.non_goals):
+        if line.pages:
+            patterns.extend(line.pages)
+    return any(_page_match(page, path) for page in patterns)
 
 
 def _page_match(page: str, path: str) -> bool:
-    if page == "/":
-        return True
     if "*" not in page:
         return path == page or path.startswith(page + "/")
     return _glob_regex(page).match(path) is not None
+
+
+def _pages_match(pages: list[str], path: str) -> bool:
+    return any(_page_match(page, path) for page in pages)
+
+
+def _is_global(page: str) -> bool:
+    return all(_page_match(page, sample) for sample in ("/", "/a", "/a/b"))
+
+
+def _page_specific(pages: list[str], path: str) -> bool:
+    return any(_page_match(page, path) and not _is_global(page) for page in pages)
+
+
+def _line_pages(spec: Spec, line: SpecLine) -> list[str]:
+    return line.pages if line.pages else spec.pages
 
 
 def _glob_regex(page: str) -> re.Pattern[str]:
@@ -98,6 +116,38 @@ def feedback_text(item: Feedback) -> str:
     return item.description
 
 
+_STOPWORDS = frozenset(
+    "a an the of to for and or on in is are was were be been being "
+    "it this that these those with from by as at its into".split()
+)
+_NEGATION = frozenset(
+    "not no never cannot without dont doesnt isnt arent wasnt werent wont cant "
+    "didnt hasnt havent hadnt wouldnt shouldnt couldnt".split()
+)
+
+
+def denies_exclusion(feedback: str, non_goal: str) -> bool:
+    """True when the note denies this exclusion, so the line cannot win.
+
+    shortcut: an 8-token window after a negation cue, upgrade if a real note denies an exclusion outside that window.
+    """
+    content = [token for token in _words(non_goal) if token not in _STOPWORDS]
+    if len(content) < 2:
+        return False
+    words = _words(feedback)
+    for index, word in enumerate(words):
+        if word not in _NEGATION:
+            continue
+        window = words[index + 1 : index + 9]
+        if all(token in window for token in content):
+            return True
+    return False
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", text.lower().replace("'", ""))
+
+
 @dataclass(frozen=True)
 class LineScore:
     spec_id: str
@@ -119,6 +169,7 @@ class Candidate:
     kind: Kind
     text: str
     vector: list[float]
+    pages: list[str]
     score: float = 0.0
 
 
@@ -138,21 +189,21 @@ class Matcher:
         self.embedder = embedder
         self.specs = active_specs(specs)
         texts: list[str] = []
-        meta: list[tuple[Spec, Kind, str]] = []
+        meta: list[tuple[Spec, Kind, str, list[str]]] = []
         for spec in self.specs:
             for criterion in spec.acceptance_criteria:
-                meta.append((spec, "acceptance", criterion))
-                texts.append(criterion)
+                meta.append((spec, "acceptance", criterion.text, _line_pages(spec, criterion)))
+                texts.append(criterion.text)
             for non_goal in spec.non_goals:
-                meta.append((spec, "non_goal", non_goal))
-                texts.append(non_goal)
+                meta.append((spec, "non_goal", non_goal.text, _line_pages(spec, non_goal)))
+                texts.append(non_goal.text)
             intent = spec.intent.strip()
-            meta.append((spec, "intent", intent))
+            meta.append((spec, "intent", intent, spec.pages))
             texts.append(intent)
         vectors = embedder.embed(texts) if texts else []
         self.candidates = [
-            Candidate(spec, kind, text, vector)
-            for (spec, kind, text), vector in zip(meta, vectors)
+            Candidate(spec, kind, text, vector, pages)
+            for (spec, kind, text, pages), vector in zip(meta, vectors)
         ]
 
     def explain_many(self, items: list[Feedback]) -> list[Explanation]:
@@ -171,18 +222,39 @@ class Matcher:
         return self.explain(item).handoff
 
     def _score(self, item: Feedback, vector: list[float]) -> Explanation:
-        considered = [spec for spec in self.specs if covers(spec, item.page_url)]
-        considered_ids = [spec.spec_id for spec in considered]
-        allowed = set(considered_ids)
-        relevant = [
-            candidate
-            for candidate in self.candidates
-            if candidate.spec.spec_id in allowed
-        ]
-        for candidate in relevant:
+        if item.page_url is None or not item.page_url.strip():
+            handoff = _handoff(
+                item,
+                "needs_review",
+                None,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                [],
+                _prompt(item, "needs_review", None, 0.0, 0.0, False, None),
+            )
+            return Explanation(handoff, [], [])
+
+        path = page_path(item.page_url)
+        note = feedback_text(item)
+        matched: list[Candidate] = []
+        considered_ids: list[str] = []
+        for candidate in self.candidates:
+            if candidate.kind == "intent" or not _pages_match(candidate.pages, path):
+                continue
+            if candidate.kind == "non_goal" and denies_exclusion(note, candidate.text):
+                continue
+            matched.append(candidate)
+            if candidate.spec.spec_id not in considered_ids:
+                considered_ids.append(candidate.spec.spec_id)
+        for candidate in self.candidates:
+            if candidate.kind == "intent" and candidate.spec.spec_id in considered_ids:
+                matched.append(candidate)
+        for candidate in matched:
             candidate.score = cosine(vector, candidate.vector)
 
-        if not relevant:
+        if not matched:
             handoff = _handoff(
                 item,
                 "unspecified",
@@ -192,25 +264,43 @@ class Matcher:
                 0.0,
                 0.0,
                 considered_ids,
-                _prompt(item, "unspecified", None, None, None),
+                _prompt(item, "unspecified", None, None, None, False, None),
             )
             return Explanation(handoff, [], [])
 
-        best_acceptance = _best(relevant, "acceptance")
-        best_non_goal = _best(relevant, "non_goal")
-        best_intent = _best(relevant, "intent")
+        attached_pair = _mixed(matched, path, self.threshold, self.threshold - self.review_band)
+        if attached_pair is not None:
+            pool = matched
+        else:
+            pool = _prefer_specific(matched, path, self.ambiguity_margin)
+        best_acceptance = _best(pool, "acceptance")
+        best_non_goal = _best(pool, "non_goal")
+        best_intent = _best(pool, "intent")
         acceptance_score = best_acceptance.score if best_acceptance else 0.0
         non_goal_score = best_non_goal.score if best_non_goal else 0.0
         intent_score = best_intent.score if best_intent else 0.0
-        label = decide(
-            acceptance_score,
-            non_goal_score,
-            threshold=self.threshold,
-            review_band=self.review_band,
-            ambiguity_margin=self.ambiguity_margin,
-        )
-        winner = _winner(label, best_acceptance, best_non_goal)
+        attached: AttachedLine | None = None
+        if attached_pair is not None:
+            exclusion, other = attached_pair
+            label = "out_of_scope"
+            winner = exclusion
+            attached = AttachedLine(
+                spec_id=other.spec.spec_id,
+                kind="acceptance",
+                text=other.text,
+                score=other.score,
+            )
+        else:
+            label = decide(
+                acceptance_score,
+                non_goal_score,
+                threshold=self.threshold,
+                review_band=self.review_band,
+                ambiguity_margin=self.ambiguity_margin,
+            )
+            winner = _winner(label, best_acceptance, best_non_goal)
         score = winner.score if winner else max(acceptance_score, non_goal_score)
+        nearest = winner is not None and score < self.threshold
         handoff = _handoff(
             item,
             label,
@@ -220,13 +310,65 @@ class Matcher:
             non_goal_score,
             intent_score,
             considered_ids,
-            _prompt(item, label, winner, acceptance_score, non_goal_score),
+            _prompt(item, label, winner, acceptance_score, non_goal_score, nearest, attached),
+            attached,
         )
         return Explanation(
             handoff,
-            _ranked(relevant, "acceptance"),
-            _ranked(relevant, "non_goal"),
+            _ranked(pool, "acceptance"),
+            _ranked(pool, "non_goal"),
         )
+
+
+def _prefer_specific(
+    candidates: list[Candidate],
+    path: str,
+    margin: float,
+) -> list[Candidate]:
+    sentences = [candidate for candidate in candidates if candidate.kind != "intent"]
+    specific = [candidate for candidate in sentences if _page_specific(candidate.pages, path)]
+    if not specific:
+        return candidates
+    best_specific = max(candidate.score for candidate in specific)
+    globals_ = [candidate for candidate in sentences if not _page_specific(candidate.pages, path)]
+    if not globals_:
+        return candidates
+    best_global = max(candidate.score for candidate in globals_)
+    if best_global - best_specific > margin:
+        return candidates
+    kept = {id(candidate) for candidate in specific}
+    kept_specs = {candidate.spec.spec_id for candidate in specific}
+    return [
+        candidate
+        for candidate in candidates
+        if id(candidate) in kept
+        or (candidate.kind == "intent" and candidate.spec.spec_id in kept_specs)
+    ]
+
+
+def _mixed(
+    candidates: list[Candidate],
+    path: str,
+    threshold: float,
+    floor: float,
+) -> tuple[Candidate, Candidate] | None:
+    non_goals = [
+        candidate
+        for candidate in candidates
+        if candidate.kind == "non_goal" and candidate.score >= threshold
+    ]
+    specific = [
+        candidate
+        for candidate in candidates
+        if candidate.kind == "acceptance"
+        and candidate.score >= floor
+        and _page_specific(candidate.pages, path)
+    ]
+    if not non_goals or not specific:
+        return None
+    exclusion = max(non_goals, key=lambda candidate: candidate.score)
+    other = max(specific, key=lambda candidate: candidate.score)
+    return exclusion, other
 
 
 def _ranked(candidates: list[Candidate], kind: Kind) -> list[LineScore]:
@@ -270,6 +412,7 @@ def _handoff(
     intent_score: float,
     considered_ids: list[str],
     prompt: str,
+    attached: AttachedLine | None = None,
 ) -> Handoff:
     return Handoff(
         feedback_id=item.feedback_id,
@@ -284,6 +427,7 @@ def _handoff(
         routed_to=ROUTES[label],  # type: ignore[index]
         prompt=prompt,
         considered_specs=considered_ids,
+        attached=attached,
     )
 
 
@@ -293,6 +437,8 @@ def _prompt(
     winner: Candidate | None,
     acceptance_score: float | None,
     non_goal_score: float | None,
+    nearest: bool,
+    attached: AttachedLine | None,
 ) -> str:
     page = item.page_url or "unknown page"
     persona = item.persona or "unspecified"
@@ -305,11 +451,11 @@ def _prompt(
     header = f"{lead}\nScreenshot: {screenshot}"
     if item.context:
         header += f"\nContext: {item.context}"
-    if label == "unspecified" and winner is None and not item.page_url:
+    if label == "needs_review" and winner is None:
         return (
-            "Design gap. No active spec was available to score.\n"
-            f"{header}\n"
-            "Reconsider the spec. Do not patch the code as if this were a bug."
+            "Low confidence. A human should review before any agent edits code or spec.\n"
+            "No page URL was provided, so no sentence was scored.\n"
+            f"{header}"
         )
     if label == "unspecified" and winner is None:
         return (
@@ -323,21 +469,41 @@ def _prompt(
             f"Nearest spec {winner.spec.spec_id} ({winner.spec.feature}), "
             f"{winner.kind}: {winner.text}\n"
         )
+    if nearest:
+        spec_line = "Nearest sentence, not a decision.\n" + spec_line
     if label == "specified" and winner is not None:
-        return (
-            f"Bug against {winner.spec.spec_id} ({winner.spec.feature}).\n"
-            f"The feedback matches this acceptance criterion:\n{winner.text}\n\n"
-            f"{header}\n\n"
-            "Fix the implementation so this criterion holds. "
-            "Do not expand scope beyond the spec."
-        )
+        if winner.spec.implemented:
+            job = (
+                f"Bug against {winner.spec.spec_id} ({winner.spec.feature}).\n"
+                f"The feedback matches this acceptance criterion:\n{winner.text}\n\n"
+                f"{header}\n\n"
+                "Fix the implementation so this criterion holds. "
+                "Do not expand scope beyond the spec."
+            )
+        else:
+            job = (
+                f"Specified but not built for {winner.spec.spec_id} ({winner.spec.feature}).\n"
+                f"The feedback matches this acceptance criterion:\n{winner.text}\n\n"
+                f"{header}\n\n"
+                "This behavior is specified and not built yet. Implement the criterion. "
+                "Leave the current code alone until this slice exists, "
+                "and do not expand scope beyond the spec."
+            )
+        return job
     if label == "out_of_scope" and winner is not None:
+        extra = ""
+        if attached is not None:
+            extra = (
+                f"\nAlso matches {attached.spec_id} ({attached.kind}): {attached.text}.\n"
+                "That is a separate slice. Do not treat the excluded part as a bug."
+            )
         return (
             f"Out of scope for {winner.spec.spec_id} ({winner.spec.feature}).\n"
             f"The feedback matches this non-goal:\n{winner.text}\n\n"
             f"{header}\n\n"
             "Do not treat this as a bug or a design gap. "
             "The spec explicitly excludes it."
+            f"{extra}"
         )
     if label == "needs_review":
         return (

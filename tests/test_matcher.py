@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 
+from specgap.cli import format_handoff
 from specgap.matcher import Matcher, covers, decide, page_path
 from specgap.models import Feedback, Spec
 
@@ -74,6 +75,8 @@ def test_labels_follow_the_injected_vectors():
     assert specified.winning_spec_id == "FEAT-1"
     assert specified.winning_text == "visible button"
     assert specified.routed_to == "coding-agent"
+    assert "Bug against FEAT-1" in specified.prompt
+    assert "Fix the implementation" in specified.prompt
 
     excluded = _matcher(specs, {"add pdf": [0.0, 1.0, 0.0]}).classify(_feedback("add pdf"))
     assert excluded.classification == "out_of_scope"
@@ -91,9 +94,11 @@ def test_review_band_and_close_calls():
     band = _matcher([_spec()], {"unsure": [0.65, 0.0, 0.76]}).classify(_feedback("unsure"))
     assert band.classification == "needs_review"
     assert band.routed_to == "human-review"
+    assert "Nearest sentence, not a decision" in band.prompt
+    assert "\n  nearest:" in format_handoff(band)
 
     close = _matcher(
-        [_spec()],
+        [_spec(pages=["/**"])],
         {
             "visible button": [1.0, 0.0, 0.0],
             "pdf export": [0.95, 0.3122, 0.0],
@@ -101,6 +106,8 @@ def test_review_band_and_close_calls():
         },
     ).classify(_feedback("both"))
     assert close.classification == "needs_review"
+    assert "Nearest sentence, not a decision" not in close.prompt
+    assert "\n  match:" in format_handoff(close)
 
 
 def test_page_filter_ignores_other_routes():
@@ -248,3 +255,240 @@ def test_agent_source_does_not_change_the_label():
     bad["confidence"] = 1.2
     with pytest.raises(ValidationError):
         Feedback.model_validate(bad)
+
+
+QUERY = [1.0, 0.0]
+HIGH = [4.0, 3.0]  # cosine 0.80
+LOW = [1.0, 4.0]  # cosine 0.24
+BAND = [20.0, 21.0]  # cosine 20/29, about 0.690
+OVER = [21.0, 20.0]  # cosine 21/29, about 0.724
+HOME_LINE = "The company homepage says Start your PTO."
+SIGNIN = "Sign-in finds the PTO from the account email."
+SCHOOLS = "There is no public directory of schools."
+HOME_INTENT = "Company site."
+
+
+def _classify(specs: list[Spec], vectors: dict[str, list[float]], description: str, page: str | None):
+    table = {text: list(vector) for text, vector in vectors.items()}
+    table[description] = list(QUERY)
+    return Matcher(
+        specs,
+        TableEmbedder(table),
+        threshold=0.72,
+        review_band=0.10,
+        ambiguity_margin=0.05,
+    ).classify(_feedback(description, page))
+
+
+def _home() -> Spec:
+    return _spec(
+        "HOME-1",
+        feature="Company site",
+        intent=HOME_INTENT,
+        acceptance_criteria=[HOME_LINE, SIGNIN],
+        non_goals=[SCHOOLS],
+        pages=["/"],
+    )
+
+
+def test_root_page_matches_only_the_root():
+    root = _spec(pages=["/"])
+    assert covers(root, "https://app.example.com/")
+    assert covers(root, "https://app.example.com")
+    assert not covers(root, "https://app.example.com/members")
+    assert covers(_spec(pages=["/**"]), "https://app.example.com/members")
+    assert not covers(root, None)
+    assert not covers(root, " ")
+    scoped = _spec(
+        pages=["/"],
+        non_goals=[{"text": "A discussion board, comments, or chat.", "pages": ["/**"]}],
+    )
+    assert covers(scoped, "https://app.example.com/groups")
+
+
+def test_homepage_sentences_stay_on_the_root():
+    spec = _home()
+    members = "The members table should not feature a “PTO member” column."
+    signed_out = "Signed out, the treasurer’s money pages return 307 to login."
+    missing = "Missing directory_households error."
+
+    def run(hot: str, description: str, page: str):
+        vectors = {HOME_LINE: LOW, SIGNIN: LOW, SCHOOLS: LOW, HOME_INTENT: [0.0, 1.0]}
+        vectors[hot] = HIGH
+        return _classify([spec], vectors, description, page)
+
+    members_hit = run(HOME_LINE, members, "https://app.example.com/members")
+    assert members_hit.classification == "unspecified"
+    assert members_hit.winning_text is None
+    assert HOME_LINE not in members_hit.prompt
+
+    signin_hit = run(SIGNIN, signed_out, "https://app.example.com/payments")
+    assert signin_hit.classification == "unspecified"
+    assert signin_hit.winning_text != SIGNIN
+    assert SIGNIN not in signin_hit.prompt
+
+    directory_hit = run(SCHOOLS, missing, "https://app.example.com/households")
+    assert directory_hit.classification != "out_of_scope"
+    assert directory_hit.winning_text != SCHOOLS
+    assert SCHOOLS not in directory_hit.prompt
+
+    on_root = run(HOME_LINE, "Headline should say Start your PTO.", "https://app.example.com/")
+    assert on_root.classification == "specified"
+    assert on_root.winning_text == HOME_LINE
+
+
+def test_a_denied_exclusion_cannot_win():
+    teacher = "A login for a teacher."
+    groups = "A class page lists room-parent groups."
+    note = "Room-parent groups are not a teacher login."
+    spec = _spec(
+        "GROUP-1",
+        feature="Groups",
+        intent="Room parents have a group.",
+        acceptance_criteria=[groups],
+        non_goals=[teacher],
+        pages=["/groups"],
+    )
+    handoff = _classify(
+        [spec],
+        {teacher: HIGH, groups: BAND, "Room parents have a group.": [0.0, 1.0]},
+        note,
+        "https://app.example.com/groups",
+    )
+    assert handoff.classification == "needs_review"
+    assert handoff.winning_text == groups
+    assert teacher not in (handoff.winning_text or "")
+
+
+def test_negation_leaves_an_unrelated_exclusion_in_place():
+    note = "export button is not visible"
+    handoff = _matcher([_spec()], {note: [0.0, 1.0, 0.0]}).classify(_feedback(note))
+    assert handoff.classification == "out_of_scope"
+    assert handoff.winning_text == "pdf export"
+
+
+def test_mixed_note_keeps_the_exclusion_and_names_the_other_spec():
+    board = "A discussion board, comments, or chat."
+    mail = "Email or text a group."
+    note = "Email or text a group, and also a moderated parent board."
+    specs = [
+        _spec(
+            "BOARD-1",
+            feature="Exclusions",
+            intent="Global exclusions.",
+            acceptance_criteria=["The company homepage says hello."],
+            non_goals=[{"text": board, "pages": ["/**"]}],
+            pages=["/"],
+        ),
+        _spec(
+            "MAIL-1",
+            feature="Group mail",
+            intent="Message a group.",
+            acceptance_criteria=[mail],
+            non_goals=["A public directory of schools."],
+            pages=["/groups"],
+        ),
+    ]
+    handoff = _classify(
+        specs,
+        {
+            "The company homepage says hello.": LOW,
+            board: OVER,
+            "Global exclusions.": [0.0, 1.0],
+            mail: HIGH,
+            "A public directory of schools.": LOW,
+            "Message a group.": [0.0, 1.0],
+        },
+        note,
+        "https://app.example.com/groups",
+    )
+    assert handoff.classification == "out_of_scope"
+    assert handoff.routed_to == "none"
+    assert handoff.winning_text == board
+    assert handoff.attached is not None
+    assert handoff.attached.spec_id == "MAIL-1"
+    assert handoff.attached.text == mail
+    assert "separate slice" in handoff.prompt
+    assert "Do not treat the excluded part as a bug." in handoff.prompt
+    assert f"also: MAIL-1 {mail}" in format_handoff(handoff)
+
+
+def _volunteer_specs() -> list[Spec]:
+    return [
+        _spec(
+            "GLOBAL-1",
+            feature="Roles",
+            intent="Role rules.",
+            acceptance_criteria=["One organization role."],
+            non_goals=[{"text": "A login for a teacher.", "pages": ["/**"]}],
+            pages=["/"],
+        ),
+        _spec(
+            "HOURS-1",
+            feature="Volunteer hours",
+            intent="Log volunteer hours.",
+            acceptance_criteria=["Hours are logged for the volunteer."],
+            non_goals=["A public school directory."],
+            pages=["/volunteers"],
+        ),
+    ]
+
+
+def _volunteer_vectors(teacher: list[float], hours: list[float]) -> dict[str, list[float]]:
+    return {
+        "One organization role.": LOW,
+        "A login for a teacher.": teacher,
+        "Role rules.": [0.0, 1.0],
+        "Hours are logged for the volunteer.": hours,
+        "A public school directory.": LOW,
+        "Log volunteer hours.": [0.0, 1.0],
+    }
+
+
+def test_a_page_sentence_beats_a_global_sentence_inside_the_margin():
+    handoff = _classify(
+        _volunteer_specs(),
+        _volunteer_vectors(BAND, [19.0, 21.0]),
+        "Auto-log volunteer hours.",
+        "https://app.example.com/volunteers",
+    )
+    assert handoff.winning_text == "Hours are logged for the volunteer."
+
+
+def test_a_global_sentence_wins_when_it_leads_by_more_than_the_margin():
+    handoff = _classify(
+        _volunteer_specs(),
+        _volunteer_vectors(HIGH, BAND),
+        "Auto-log volunteer hours.",
+        "https://app.example.com/volunteers",
+    )
+    assert handoff.classification == "out_of_scope"
+    assert handoff.winning_text == "A login for a teacher."
+    assert handoff.attached is not None
+    assert handoff.attached.text == "Hours are logged for the volunteer."
+
+
+def test_an_unbuilt_spec_asks_for_the_slice():
+    handoff = _matcher([_spec(implemented=False)], {"grayed out": [1.0, 0.0, 0.0]}).classify(
+        _feedback("grayed out")
+    )
+    assert handoff.classification == "specified"
+    assert handoff.routed_to == "coding-agent"
+    assert "Specified but not built" in handoff.prompt
+    assert "Bug" not in handoff.prompt
+    assert "Fix the implementation" not in handoff.prompt
+
+
+def test_blank_page_url_reviews_with_no_sentence():
+    handoff = _matcher([_spec()], {"nothing": [1.0, 0.0, 0.0]}).classify(_feedback("nothing", None))
+    assert handoff.classification == "needs_review"
+    assert handoff.routed_to == "human-review"
+    assert handoff.winning_text is None
+    assert handoff.winning_spec_id is None
+    assert handoff.considered_specs == []
+    assert "Nearest sentence" not in handoff.prompt
+    assert "visible button" not in handoff.prompt
+    blank = _matcher([_spec()], {"nothing": [1.0, 0.0, 0.0]}).classify(_feedback("nothing", "  "))
+    assert blank.winning_text is None
+    assert blank.classification == "needs_review"
+    assert "\n  match: -" in format_handoff(handoff)

@@ -10,10 +10,11 @@ Specs are YAML files in the registry directory (`./specs` by default). One spec 
 | `agent` | yes | Who deposited the spec. |
 | `feature` | yes | Short name of the behavior. |
 | `intent` | yes | What the user can do, in a sentence or two. Scored and reported. It does not by itself mark feedback as specified. |
-| `acceptance_criteria` | yes | One or more concrete, testable statements. |
-| `non_goals` | yes | One or more explicit exclusions. A non-goal that outscores the criteria is out of scope, not a design gap. |
+| `acceptance_criteria` | yes | One or more concrete, testable statements. A string uses the spec's `pages`. A mapping `{text, pages}` scores only on those paths. |
+| `non_goals` | yes | One or more explicit exclusions. A string uses the spec's `pages`. A mapping `{text, pages}` names the paths that exclusion governs. A non-goal that outscores the criteria is out of scope, not a design gap. |
 | `source_files` | no | Paths the spec is expected to touch. |
-| `pages` | yes | URL paths. At least one. A pattern with no `*` is a prefix: the feedback path equals it or sits under it. `/` covers every path. `*` is one segment (`/events/*/edit`). `**` is the remainder (`/events/**`). Query strings are ignored. |
+| `pages` | yes | URL paths. At least one. A pattern with no `*` is a prefix: the feedback path equals it or sits under it. `/` matches only `/`. `/**` matches every path. `*` is one segment (`/events/*/edit`). `**` is the remainder (`/events/**`). Query strings are ignored. A pattern that matches `/`, `/a`, and `/a/b` is global. |
+| `implemented` | no | Defaults to true. Set `false` while the slice is specified and not built. A specified match then asks for the slice to be built. |
 | `created_at` | yes | ISO-8601 timestamp. |
 | `updated_at` | yes | ISO-8601 timestamp, not earlier than `created_at`. |
 | `supersedes` | no | `spec_id` of the spec this one replaces. |
@@ -60,8 +61,8 @@ Stored as one JSON object per file in `./feedback`. `specgap ingest --jsonl` rea
 | --- | --- | --- |
 | `feedback_id` | yes | Filled by ingest when omitted. Must be a single path segment. |
 | `description` | yes | Free text. Embedded on its own, or with `context` when that field is set. |
-| `screenshot` | no | Filesystem path or a base64 / data URL, stored on the machine that accepted the note. The shipped examples use `feedback/screenshots/*.png`. |
-| `page_url` | no | Used to pick specs. Missing URL scores every active spec. |
+| `screenshot` | no | Filesystem path or a base64 / data URL, stored on the machine that accepted the note. `specgap serve` writes a posted data URL to `feedback/screenshots/` and stores that path. The shipped examples use `feedback/screenshots/*.png`. |
+| `page_url` | no | Used to pick sentences. A missing or blank URL is `needs_review` with no winning sentence. |
 | `viewport` | no | For example `1440x900`. |
 | `persona` | no | Role or audience tag. |
 | `context` | no | Extra text embedded with the description: a feature flag, a component name, a channel. Blank becomes omitted. It does not select pages. |
@@ -84,14 +85,15 @@ The submitter does not say whether the issue was specified. Triage decides that 
 | `classification` | `specified`, `unspecified`, `out_of_scope`, or `needs_review`. |
 | `winning_spec_id` | Spec that held the winning line, or the nearest line when nothing cleared the threshold. |
 | `winning_kind` | `acceptance` or `non_goal`. |
-| `winning_text` | The criterion or non-goal that won. |
+| `winning_text` | The criterion or non-goal that won, or the nearest line when the score is under the threshold. |
 | `score` | Cosine of the winning line. |
-| `acceptance_score` | Best acceptance criterion on the page. |
-| `non_goal_score` | Best non-goal on the page. |
-| `intent_score` | Best intent on the page. Reported only. |
+| `acceptance_score` | Best acceptance criterion in the decision. |
+| `non_goal_score` | Best non-goal in the decision. |
+| `intent_score` | Best intent on a spec that had a scored line. Reported only. |
 | `routed_to` | `coding-agent`, `design-agent`, `human-review`, or `none`. |
-| `prompt` | Text an agent can run with. |
-| `considered_specs` | Active specs whose pages covered the feedback URL. |
+| `prompt` | Text an agent can run with. Under the threshold it says `Nearest sentence, not a decision`. |
+| `considered_specs` | Active specs that had a sentence on this URL. |
+| `attached` | Set when a non-goal clears the threshold and a page-specific criterion clears the review floor. The note stays out of scope, and `attached` names the other slice (`spec_id`, `kind`, `text`, `score`). |
 
 ## Matching
 
@@ -113,6 +115,16 @@ Defaults: `threshold` 0.72, `review_band` 0.10 (floor 0.62), `ambiguity_margin` 
 3. If the best criterion clears the threshold, classify as `specified` and route to the coding agent. A tie goes to the criterion. If a non-goal also clears the threshold and trails by at most `ambiguity_margin`, classify as `needs_review` instead.
 4. Otherwise if the better of the two scores is at or above `threshold - review_band`, classify as `needs_review`.
 5. Otherwise classify as `unspecified` and route to the design / spec agent.
+
+A sentence is scored only on its own pages. A global sentence, such as one with `/**`, can still match on any URL. When a sentence matches this URL through a pattern that is not global, a global sentence stays in the decision only if it leads by more than `ambiguity_margin`.
+
+A non-goal cannot win when the note denies it: its content words sit in the eight tokens after a cue such as `not`, `no`, or `never`.
+
+When a non-goal clears the threshold and a page-specific acceptance criterion clears the review floor, the label stays `out_of_scope` and `attached` names that criterion. The prompt still says the excluded part is not a bug, and it names the other slice.
+
+When the winning score is under the threshold, the prompt says `Nearest sentence, not a decision`. A blank `page_url` is `needs_review` with no winning sentence.
+
+A specified match on a spec with `implemented: false` says the behavior is specified and not built. The prompt asks for that slice to be implemented.
 
 `out_of_scope` is not a design gap. The prompt tells the caller the exclusion was written down.
 

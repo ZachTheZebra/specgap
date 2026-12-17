@@ -231,12 +231,7 @@ Deposit a new spec. The id is frozen after this; amendments are a new file with 
 specgap deposit specs/FEAT-0099.yaml
 ```
 
-The widget is a local form on the machine running the server:
-
-```bash
-specgap serve
-# http://127.0.0.1:8765
-```
+The capture widget is under [Widget](#widget). `specgap serve` hosts it at http://127.0.0.1:8765.
 
 `specgap tune` prints the current threshold. Fitting a threshold from a labeled corpus is not implemented.
 
@@ -249,7 +244,7 @@ This is the loop a team wires up. SpecGap stops at the handoff object. The agent
 3. **Feedback arrives** from the widget, `specgap ingest`, or a JSON file. Status stays `new`.
 4. **Triage.** `specgap triage` stores a handoff on each open item. `specgap explain FB-...` shows why, including the top three acceptance criteria and non-goals, and leaves the file alone.
 5. **Hand off.** Read `routed_to` and run `prompt`:
-   - `coding-agent` — the behavior was specified. The prompt names the failing criterion. Fix the implementation inside that spec.
+   - `coding-agent` — the behavior was specified. The prompt names the criterion. A built spec asks for a fix. A spec with `implemented: false` asks for the slice to be built.
    - `design-agent` — nothing in the active specs covers it. Reconsider the spec. Deposit a new `spec_id` if the behavior should exist.
    - `none` — a non-goal won. Leave the code and the spec as they are.
    - `human-review` — the score is near the threshold, or a criterion and a non-goal are too close. A person decides before any agent edits.
@@ -305,13 +300,23 @@ Scores are cosine similarity against the lines of the specs that cover the page.
 | Best score in [0.62, 0.72) | needs review | human review |
 | Best score < 0.62 | unspecified | design / spec agent |
 
+A note that clears a non-goal at 0.72 and a page-specific criterion at 0.62 stays out of scope, and the handoff names the other spec on an `also:` line. Under 0.72, the handoff prints `nearest:` and says that sentence is not a decision. A blank page URL comes back needs review with no sentence. A specified match on a spec with `implemented: false` says the behavior is specified and not built.
+
 Change `threshold`, `review_band`, and `ambiguity_margin` in `specgap.yaml`. Re-run `specgap triage --all` after you do. When a label looks wrong, `specgap explain <feedback_id>` prints the acceptance score, the non-goal score, the review floor (`threshold - review_band`), and the top three lines of each kind.
 
 ## Pages and extra context
 
 Page matching uses the URL path. The query string is dropped, so `https://app.example.com/events?status=open` is `/events`.
 
-A page with no `*` is a prefix. `/events` matches `/events` and `/events/123`. `/` matches every path. An empty `page_url` scores every active spec.
+A page with no `*` is a prefix. `/events` matches `/events` and `/events/123`. `/` matches only `/`. `/**` matches every path. A missing or blank `page_url` comes back needs review with no winning sentence.
+
+A sentence is a string, and it uses the spec's pages. A mapping `{text, pages}` limits that sentence. A pattern that matches `/`, `/a`, and `/a/b` is global. When the open page has its own sentence, a global sentence wins only if it leads by more than 0.05.
+
+```yaml
+non_goals:
+  - text: A discussion board, comments, or chat.
+    pages: ["/**"]
+```
 
 A page that contains `*` is a glob. `*` is one path segment, and `**` is the rest:
 
@@ -323,7 +328,7 @@ pages:
 
 A hash route such as `https://app.example.com/#/events/1` has path `/`, because the route lives in the fragment. Send the app route as `page_url` (`/events/1` or the full URL whose path is that route).
 
-`context` is for the rest: a feature flag, a component name, a build channel. It is appended to the description before embedding, and the prompt includes it. It does not choose specs. Set it on ingest with `--context`, on the widget's Context field, or as `context` in the JSON.
+`context` is for the rest: a feature flag, a component name, a build channel. It is appended to the description before embedding, and the prompt includes it. It does not choose specs. Set it on ingest with `--context`, as `data-context` on the widget script, or as `context` in the JSON.
 
 ## MCP
 
@@ -350,9 +355,49 @@ The same classification function is `specgap.classify_feedback` for an in-proces
 
 ## Widget
 
-`specgap serve` binds `127.0.0.1:8765` and serves a one-page form plus `POST /feedback`. That is a local demo on one machine.
+Run the app and SpecGap on the same machine, mark a spot, then triage.
 
-There is no login, no accounts, and no hosted SpecGap. A screenshot is a filesystem path or a base64 / data URL kept on the machine that runs `serve` (the form sends a data URL; the CLI stores an absolute path when the file exists). Request bodies are capped at 8 MB. CORS allows any origin so a page on that machine can post. It is not a drop-in embed to send testers.
+```bash
+specgap serve
+# http://127.0.0.1:8765
+```
+
+Add this to the app you are building:
+
+```html
+<script
+  src="http://127.0.0.1:8765/widget.js"
+  data-endpoint="http://127.0.0.1:8765/feedback"
+  data-persona="qa"
+></script>
+```
+
+`data-endpoint` defaults to the origin of `widget.js` plus `/feedback`. `data-persona` and `data-context` are optional. A React mount is the same script:
+
+```jsx
+useEffect(() => {
+  const node = document.createElement("script");
+  node.src = "http://127.0.0.1:8765/widget.js";
+  node.dataset.endpoint = "http://127.0.0.1:8765/feedback";
+  document.body.appendChild(node);
+  return () => {
+    node.remove();
+    document.querySelector("[data-specgap-chrome]")?.remove();
+  };
+}, []);
+```
+
+Click **Feedback**. The button stays out of the picture. SpecGap takes a snapshot of the viewport, then opens a tab named `specgap-feedback`. Drag one rectangle on the snapshot, write a short note, and send. The note is required. If the snapshot fails, the note still sends. `POST /feedback` writes `feedback/<id>.json` with status `new` and, when there is an image, a PNG under `feedback/screenshots/`. Then:
+
+```bash
+specgap triage
+```
+
+The snapshot is transferred to the composer with a `BroadcastChannel`, a two-minute `localStorage` entry, and `postMessage` to the opener. If the browser blocks the new tab, the same tab navigates to the composer.
+
+This is local only. `specgap serve` binds `127.0.0.1` and has no login. Do not expose it on a public host or send the link to outside testers. Screenshots stay on the machine running serve. Request bodies are capped at 8 MB. CORS is open so the app on that machine can post.
+
+There is no element picker. A rectangle on the snapshot is the mark. A CSS selector or a dumped DOM rarely matches the component name the matcher uses, and a second clickable copy of the page is a larger widget. The stored note and the marked image are what triage sees.
 
 ## CI
 
@@ -386,6 +431,6 @@ See [SPEC_SCHEMA.md](SPEC_SCHEMA.md) for the field reference, immutability rules
 
 ## Status
 
-Library, CLI, local matcher, deposit hashes, CI link check, stdio MCP server, and a small local widget are in the tree. Human notes and agent probes share one triage path. `specgap explain` and `specgap triage --verbose` show the top scoring lines. `specgap demo` runs offline. `specgap resolve` closes an item. Page patterns accept a glob. Threshold fitting (`specgap tune`) is a placeholder.
+Library, CLI, local matcher, deposit hashes, CI link check, stdio MCP server, and an embeddable capture widget are in the tree. Human notes and agent probes share one triage path. `specgap explain` and `specgap triage --verbose` show the top scoring lines. `specgap demo` runs offline. `specgap resolve` closes an item. Page patterns accept a glob. Threshold fitting (`specgap tune`) is a placeholder.
 
 MIT License

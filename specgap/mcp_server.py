@@ -12,6 +12,20 @@ from specgap.matcher import Matcher
 from specgap.models import Feedback, Spec
 from specgap.registry import deposit_spec, load_specs
 
+_LINE_SCHEMA = {
+    "oneOf": [
+        {"type": "string"},
+        {
+            "type": "object",
+            "required": ["text"],
+            "properties": {
+                "text": {"type": "string"},
+                "pages": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    ]
+}
+
 _TOOLS = [
     {
         "name": "list_open_feedback",
@@ -82,10 +96,11 @@ _TOOLS = [
                 "agent": {"type": "string"},
                 "feature": {"type": "string"},
                 "intent": {"type": "string"},
-                "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
-                "non_goals": {"type": "array", "items": {"type": "string"}},
+                "acceptance_criteria": {"type": "array", "items": _LINE_SCHEMA},
+                "non_goals": {"type": "array", "items": _LINE_SCHEMA},
                 "source_files": {"type": "array", "items": {"type": "string"}},
                 "pages": {"type": "array", "items": {"type": "string"}},
+                "implemented": {"type": "boolean"},
                 "created_at": {"type": "string"},
                 "updated_at": {"type": "string"},
                 "supersedes": {"type": "string"},

@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
 
 Classification = Literal["specified", "unspecified", "out_of_scope", "needs_review"]
 Route = Literal["coding-agent", "design-agent", "human-review", "none"]
@@ -18,15 +18,68 @@ ROUTES: dict[Classification, Route] = {
 }
 
 
+def _normalize_pages(pages: list[str]) -> list[str]:
+    cleaned = [page.strip() for page in pages]
+    if any(not page for page in cleaned):
+        raise ValueError("items must not be blank")
+    normalized: list[str] = []
+    for page in cleaned:
+        if not page.startswith("/"):
+            raise ValueError(f"page {page!r} must start with /")
+        normalized.append(page if page == "/" else page.rstrip("/"))
+    return normalized
+
+
+class SpecLine(BaseModel):
+    """One acceptance criterion or non-goal. A string in YAML uses the spec's pages."""
+
+    text: str = Field(min_length=1)
+    pages: list[str] | None = None
+
+    @field_validator("text")
+    @classmethod
+    def strip_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("pages")
+    @classmethod
+    def line_pages(cls, pages: list[str] | None) -> list[str] | None:
+        if pages is None:
+            return None
+        if not pages:
+            raise ValueError("pages must not be empty")
+        return _normalize_pages(pages)
+
+    @model_serializer(mode="plain")
+    def dump(self) -> str | dict[str, object]:
+        if not self.pages:
+            return self.text
+        return {"text": self.text, "pages": self.pages}
+
+
+def _as_line(value: object) -> object:
+    if isinstance(value, SpecLine):
+        return value
+    if isinstance(value, str):
+        return {"text": value}
+    if isinstance(value, dict):
+        return value
+    raise ValueError("a line must be a string or a {text, pages} mapping")
+
+
 class Spec(BaseModel):
     spec_id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9._-]*$", min_length=1)
     agent: str = Field(min_length=1)
     feature: str = Field(min_length=1)
     intent: str = Field(min_length=1)
-    acceptance_criteria: list[str] = Field(min_length=1)
-    non_goals: list[str] = Field(min_length=1)
+    acceptance_criteria: list[SpecLine] = Field(min_length=1)
+    non_goals: list[SpecLine] = Field(min_length=1)
     source_files: list[str] = Field(default_factory=list)
     pages: list[str] = Field(min_length=1)
+    implemented: bool = True
     created_at: datetime
     updated_at: datetime
     supersedes: str | None = None
@@ -39,7 +92,14 @@ class Spec(BaseModel):
             raise ValueError("must not be blank")
         return value
 
-    @field_validator("acceptance_criteria", "non_goals", "pages", "source_files")
+    @field_validator("acceptance_criteria", "non_goals", mode="before")
+    @classmethod
+    def coerce_lines(cls, items: object) -> object:
+        if not isinstance(items, list):
+            return items
+        return [_as_line(item) for item in items]
+
+    @field_validator("source_files")
     @classmethod
     def strip_items(cls, items: list[str]) -> list[str]:
         cleaned = [item.strip() for item in items]
@@ -50,12 +110,7 @@ class Spec(BaseModel):
     @field_validator("pages")
     @classmethod
     def page_prefixes(cls, pages: list[str]) -> list[str]:
-        normalized: list[str] = []
-        for page in pages:
-            if not page.startswith("/"):
-                raise ValueError(f"page {page!r} must start with /")
-            normalized.append(page if page == "/" else page.rstrip("/"))
-        return normalized
+        return _normalize_pages(pages)
 
     @field_validator("supersedes")
     @classmethod
@@ -74,6 +129,15 @@ class Spec(BaseModel):
         return self
 
 
+class AttachedLine(BaseModel):
+    """The other slice of a note that also hit an exclusion."""
+
+    spec_id: str
+    kind: Literal["acceptance", "non_goal"]
+    text: str
+    score: float
+
+
 class Handoff(BaseModel):
     feedback_id: str
     classification: Classification
@@ -87,6 +151,7 @@ class Handoff(BaseModel):
     routed_to: Route
     prompt: str
     considered_specs: list[str] = Field(default_factory=list)
+    attached: AttachedLine | None = None
 
 
 class Feedback(BaseModel):

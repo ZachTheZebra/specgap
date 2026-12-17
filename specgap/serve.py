@@ -1,20 +1,47 @@
-"""Local widget server. POST /feedback stores the item and returns a handoff."""
+"""Local widget server. POST /feedback stores a new note for later triage."""
 
+import base64
 import json
 import sys
-import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from specgap.embedder import make_embedder
 from specgap.feedback_store import ingest_mapping, save_feedback
-from specgap.matcher import Matcher
 from specgap.models import AppConfig
-from specgap.registry import RegistryError, load_specs
+from specgap.registry import RegistryError
 
 STATIC = Path(__file__).resolve().parent / "static"
 # shortcut: 8MB cap, raise it when screenshots need to be larger
 MAX_BODY = 8 * 1024 * 1024
+
+
+def detach_screenshot(raw: dict) -> tuple[dict, bytes | None, str]:
+    """Pull a data-URL image off the payload. Other screenshot values stay put."""
+    payload = dict(raw)
+    value = payload.get("screenshot")
+    if not isinstance(value, str) or not value.startswith("data:"):
+        return payload, None, "png"
+    header, sep, encoded = value.partition(",")
+    kind = header.split(";", 1)[0].removeprefix("data:")
+    if sep != "," or not kind.startswith("image/") or "base64" not in header:
+        raise ValueError("screenshot must be a base64 image data URL")
+    ext = {"image/jpeg": "jpg", "image/webp": "webp"}.get(kind, "png")
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except ValueError as exc:
+        raise ValueError("screenshot data URL is not valid base64") from exc
+    if not data:
+        raise ValueError("screenshot is empty")
+    payload["screenshot"] = None
+    return payload, data, ext
+
+
+def write_screenshot(feedback_dir: Path, feedback_id: str, data: bytes, ext: str) -> str:
+    folder = feedback_dir / "screenshots"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{feedback_id}.{ext}"
+    path.write_bytes(data)
+    return str(path.resolve())
 
 
 def make_server(
@@ -24,19 +51,8 @@ def make_server(
     feedback_dir: Path,
     config: AppConfig,
 ) -> ThreadingHTTPServer:
-    embedder = None
-    lock = threading.Lock()
-
-    def get_embedder():
-        nonlocal embedder
-        with lock:
-            if embedder is None:
-                embedder = make_embedder(
-                    config.embedding.provider,
-                    config.embedding.model,
-                    config.embedding.dimensions,
-                )
-            return embedder
+    # Triage is a separate command. The CLI still passes these.
+    del specs_dir, config
 
     class Handler(BaseHTTPRequestHandler):
         def do_OPTIONS(self) -> None:  # noqa: N802
@@ -66,28 +82,15 @@ def make_server(
                 raw = json.loads(self.rfile.read(length) or b"{}")
                 if not isinstance(raw, dict):
                     raise ValueError("body must be a JSON object")
+                raw, image, ext = detach_screenshot(raw)
                 item = ingest_mapping(feedback_dir, raw)
-                matcher = Matcher(
-                    load_specs(specs_dir),
-                    get_embedder(),
-                    threshold=config.threshold,
-                    review_band=config.review_band,
-                    ambiguity_margin=config.ambiguity_margin,
-                )
-                handoff = matcher.classify(item)
+                if image is not None:
+                    item.screenshot = write_screenshot(feedback_dir, item.feedback_id, image, ext)
+                    save_feedback(feedback_dir, item)
             except (ValueError, json.JSONDecodeError, OSError, RegistryError) as exc:
                 self._json(400, {"error": str(exc)})
                 return
-            item.status = "triaged"
-            item.handoff = handoff
-            save_feedback(feedback_dir, item)
-            self._json(
-                200,
-                {
-                    "feedback_id": item.feedback_id,
-                    "handoff": handoff.model_dump(mode="json"),
-                },
-            )
+            self._json(200, {"ok": True, "feedback_id": item.feedback_id})
 
         def _bytes(self, payload: bytes, content_type: str, status: int = 200) -> None:
             self.send_response(status)

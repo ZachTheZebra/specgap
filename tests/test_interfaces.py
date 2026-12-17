@@ -114,32 +114,11 @@ def test_mcp_lists_and_deposits(tmp_path: Path):
         proc.wait(timeout=5)
 
 
-def test_serve_accepts_feedback(tmp_path: Path):
+def test_serve_stores_a_note_and_a_screenshot(tmp_path: Path):
     specs = tmp_path / "specs"
     feedback = tmp_path / "feedback"
     specs.mkdir()
     feedback.mkdir()
-    from datetime import datetime, timezone
-
-    from specgap.registry import deposit_spec
-    from specgap.models import Spec
-
-    deposit_spec(
-        specs,
-        Spec.model_validate(
-            {
-                "spec_id": "FEAT-1",
-                "agent": "design-agent",
-                "feature": "Export",
-                "intent": "Download a CSV.",
-                "acceptance_criteria": ["Export button is visible"],
-                "non_goals": ["PDF export"],
-                "pages": ["/events"],
-                "created_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
-                "updated_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
-            }
-        ),
-    )
     config = AppConfig.model_validate({"embedding": {"provider": "lexical"}})
     server = make_server("127.0.0.1", 0, specs, feedback, config)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -148,6 +127,9 @@ def test_serve_accepts_feedback(tmp_path: Path):
         port = server.server_address[1]
         page = urllib.request.urlopen(f"http://127.0.0.1:{port}/")
         assert b"widget.js" in page.read()
+        script = urllib.request.urlopen(f"http://127.0.0.1:{port}/widget.js").read()
+        assert b"specgap-feedback" in script
+        assert b"BroadcastChannel" in script
         request = urllib.request.Request(
             f"http://127.0.0.1:{port}/feedback",
             data=json.dumps(
@@ -155,20 +137,37 @@ def test_serve_accepts_feedback(tmp_path: Path):
                     "description": "the export button is grayed out",
                     "page_url": "https://app.example.com/events",
                     "viewport": "1440x900",
+                    "source": "human",
+                    "screenshot": (
+                        "data:image/png;base64,"
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8"
+                        "z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+                    ),
                 }
             ).encode(),
             headers={"Content-Type": "application/json"},
         )
         payload = json.load(urllib.request.urlopen(request))
-        assert payload["handoff"]["classification"] in {
-            "specified",
-            "unspecified",
-            "out_of_scope",
-            "needs_review",
-        }
+        assert payload["ok"] is True
         stored = list(feedback.glob("*.json"))
         assert len(stored) == 1
-        assert json.loads(stored[0].read_text())["status"] == "triaged"
+        item = json.loads(stored[0].read_text())
+        assert item["status"] == "new"
+        assert item["handoff"] is None
+        assert item["feedback_id"] == payload["feedback_id"]
+        shot = Path(item["screenshot"])
+        assert shot.is_file()
+        assert shot.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+        bare = urllib.request.Request(
+            f"http://127.0.0.1:{port}/feedback",
+            data=json.dumps({"description": "note only"}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        second = json.load(urllib.request.urlopen(bare))
+        assert second["ok"] is True
+        note = json.loads((feedback / f"{second['feedback_id']}.json").read_text())
+        assert note["screenshot"] is None
+        assert note["status"] == "new"
     finally:
         server.shutdown()
 
