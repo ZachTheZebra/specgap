@@ -1,0 +1,14 @@
+spec_id: FEAT-0050
+agent: design-agent
+feature: Notification settings
+intent: Each user controls whether the product emails them.
+acceptance_criteria:
+  - The user can turn email notifications off
+non_goals:
+  - Sending notifications by SMS
+source_files:
+  - src/components/NotificationSettings.tsx
+pages:
+  - /settings
+created_at: 2026-12-03T00:00:00Z
+updated_at: 2026-12-03T00:00:00Z

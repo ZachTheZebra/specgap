@@ -1,0 +1,276 @@
+"""Command line for validate, deposit, ingest, triage, tune, check, mcp, and serve."""
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import yaml
+from pydantic import ValidationError
+
+from specgap.check import CheckError, check_linked_specs, git_root
+from specgap.config import load_app_config, resolve_path
+from specgap.embedder import make_embedder
+from specgap.feedback_store import ingest_feedback, ingest_jsonl, ingest_mapping, load_feedback, save_feedback
+from specgap.matcher import Matcher
+from specgap.models import Handoff, Spec
+from specgap.registry import RegistryError, active_specs, deposit_spec, load_specs, validate_registry
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except (RegistryError, ValidationError, ValueError, FileNotFoundError, yaml.YAMLError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except CheckError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 0
+
+
+def _parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--config", type=Path, help="path to specgap.yaml")
+    common.add_argument("--specs", help="spec directory, overriding config")
+    common.add_argument("--feedback", help="feedback directory, overriding config")
+
+    parser = argparse.ArgumentParser(
+        prog="specgap",
+        description="Match feedback to deposited specs and route a handoff.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    validate = sub.add_parser("validate", parents=[common], help="validate deposited specs")
+    validate.set_defaults(func=cmd_validate)
+
+    deposit = sub.add_parser("deposit", parents=[common], help="deposit a new immutable spec")
+    deposit.add_argument("file", type=Path)
+    deposit.set_defaults(func=cmd_deposit)
+
+    ingest = sub.add_parser("ingest", parents=[common], help="store a feedback item")
+    ingest.add_argument("--text", help="feedback description")
+    ingest.add_argument("--file", type=Path, help="one feedback JSON object")
+    ingest.add_argument("--jsonl", type=Path, help="JSONL file of feedback objects")
+    ingest.add_argument("--watch", type=Path, help="poll a directory for JSON files")
+    ingest.add_argument("--url", dest="page_url")
+    ingest.add_argument("--viewport")
+    ingest.add_argument("--persona")
+    ingest.add_argument("--screenshot")
+    ingest.set_defaults(func=cmd_ingest)
+
+    triage = sub.add_parser("triage", parents=[common], help="classify feedback and store handoffs")
+    triage.add_argument("--open", action="store_true", help="only status=new (this is the default)")
+    triage.add_argument("--all", action="store_true", help="also reclassify items already triaged")
+    triage.add_argument("--threshold", type=float)
+    triage.set_defaults(func=cmd_triage)
+
+    tune = sub.add_parser("tune", parents=[common], help="show the threshold; fitting is not implemented")
+    tune.add_argument("--corpus", type=Path)
+    tune.set_defaults(func=cmd_tune)
+
+    check = sub.add_parser("check", parents=[common], help="fail when code changes lack a spec link")
+    check.add_argument("--base", help="git ref to compare, for example main")
+    check.set_defaults(func=cmd_check)
+
+    mcp = sub.add_parser("mcp", parents=[common], help="run the MCP server on stdio")
+    mcp.set_defaults(func=cmd_mcp)
+
+    serve = sub.add_parser("serve", parents=[common], help="serve the feedback widget and accept POSTs")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8765)
+    serve.set_defaults(func=cmd_serve)
+    return parser
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    _cfg, _base, specs, _feedback = _paths(args)
+    errors = validate_registry(specs)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 1
+    loaded = load_specs(specs)
+    print(f"ok: {len(loaded)} specs, {len(active_specs(loaded))} active")
+    return 0
+
+
+def cmd_deposit(args: argparse.Namespace) -> int:
+    _cfg, _base, specs, _feedback = _paths(args)
+    raw = yaml.safe_load(args.file.read_text())
+    if not isinstance(raw, dict):
+        raise ValueError(f"{args.file} must be a YAML mapping")
+    spec = Spec.model_validate(raw)
+    path = deposit_spec(specs, spec)
+    print(f"deposited {spec.spec_id} -> {path}")
+    return 0
+
+
+def cmd_ingest(args: argparse.Namespace) -> int:
+    _cfg, _base, _specs, feedback = _paths(args)
+    modes = [args.text, args.file, args.jsonl, args.watch]
+    if sum(value is not None for value in modes) != 1:
+        raise ValueError("pass exactly one of --text, --file, --jsonl, or --watch")
+    if args.watch:
+        return _watch(args.watch, feedback)
+    if args.jsonl:
+        items = ingest_jsonl(feedback, args.jsonl)
+        for item in items:
+            print(item.feedback_id)
+        return 0
+    if args.file:
+        raw = json.loads(args.file.read_text())
+        if not isinstance(raw, dict):
+            raise ValueError(f"{args.file} must be a JSON object")
+        item = ingest_mapping(feedback, raw)
+        print(item.feedback_id)
+        return 0
+    item = ingest_feedback(
+        feedback,
+        description=args.text,
+        screenshot=_screenshot(args.screenshot),
+        page_url=args.page_url,
+        viewport=args.viewport,
+        persona=args.persona,
+    )
+    print(item.feedback_id)
+    return 0
+
+
+def cmd_triage(args: argparse.Namespace) -> int:
+    cfg, _base, specs_dir, feedback_dir = _paths(args)
+    items = load_feedback(feedback_dir)
+    if args.all:
+        items = [item for item in items if item.status != "resolved"]
+    else:
+        items = [item for item in items if item.status == "new"]
+    if not items:
+        print("no feedback to triage")
+        return 0
+    handoffs = _classify(cfg, specs_dir, items, args.threshold)
+    for item, handoff in zip(items, handoffs):
+        item.status = "triaged"
+        item.handoff = handoff
+        save_feedback(feedback_dir, item)
+        print(format_handoff(handoff))
+        print()
+    return 0
+
+
+def cmd_tune(args: argparse.Namespace) -> int:
+    cfg, _base, _specs, _feedback = _paths(args)
+    print(f"threshold: {cfg.threshold}")
+    print(f"review_band: {cfg.review_band}")
+    print(f"ambiguity_margin: {cfg.ambiguity_margin}")
+    print(f"embedding: {cfg.embedding.provider} {cfg.embedding.model}")
+    if args.corpus:
+        rows = sum(1 for line in args.corpus.read_text().splitlines() if line.strip())
+        print(f"corpus rows: {rows}")
+    print("tune does not fit a threshold yet. Edit specgap.yaml and re-run specgap triage --all.")
+    return 0
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    cfg, base, specs_dir, _feedback = _paths(args)
+    root = git_root(base)
+    try:
+        spec_ids = {spec.spec_id for spec in load_specs(specs_dir)}
+    except RegistryError as exc:
+        print(exc, file=sys.stderr)
+        spec_ids = set()
+    errors = check_linked_specs(
+        root,
+        base=args.base,
+        code_paths=cfg.ci.code_paths,
+        spec_ids=spec_ids,
+    )
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 1
+    print("ok: code changes are linked to a spec")
+    return 0
+
+
+def cmd_mcp(args: argparse.Namespace) -> int:
+    from specgap.mcp_server import run_stdio
+
+    _cfg, base, specs, feedback = _paths(args)
+    run_stdio(base, specs, feedback)
+    return 0
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    from specgap.serve import make_server
+
+    cfg, _base, specs_dir, feedback_dir = _paths(args)
+    server = make_server(args.host, args.port, specs_dir, feedback_dir, cfg)
+    host, port = server.server_address[:2]
+    print(f"SpecGap widget at http://{host}:{port}", file=sys.stderr)
+    server.serve_forever()
+    return 0
+
+
+def format_handoff(handoff: Handoff) -> str:
+    lines = [
+        handoff.feedback_id,
+        f"  classification: {handoff.classification}",
+        f"  winning_spec: {handoff.winning_spec_id or '-'}",
+        f"  match: {handoff.winning_text or '-'}",
+        f"  score: {handoff.score:.3f}",
+        f"  routed_to: {handoff.routed_to}",
+        f"  considered: {', '.join(handoff.considered_specs) or '-'}",
+        "  prompt: |",
+    ]
+    lines.extend(f"    {line}" for line in handoff.prompt.splitlines())
+    return "\n".join(lines)
+
+
+def _classify(cfg, specs_dir: Path, items, threshold: float | None):
+    matcher = Matcher(
+        load_specs(specs_dir),
+        make_embedder(cfg.embedding.provider, cfg.embedding.model, cfg.embedding.dimensions),
+        threshold=cfg.threshold if threshold is None else threshold,
+        review_band=cfg.review_band,
+        ambiguity_margin=cfg.ambiguity_margin,
+    )
+    return matcher.classify_many(items)
+
+
+def _watch(inbox: Path, feedback_dir: Path) -> int:
+    inbox.mkdir(parents=True, exist_ok=True)
+    done = inbox / "ingested"
+    done.mkdir(exist_ok=True)
+    print(f"watching {inbox}", file=sys.stderr)
+    while True:
+        for path in sorted(inbox.glob("*.json")):
+            raw = json.loads(path.read_text())
+            if not isinstance(raw, dict):
+                raise ValueError(f"{path.name} must be a JSON object")
+            item = ingest_mapping(feedback_dir, raw)
+            target = done / path.name
+            if target.exists():
+                target = done / f"{path.stem}-{item.feedback_id}{path.suffix}"
+            path.rename(target)
+            print(item.feedback_id)
+        time.sleep(1)
+
+
+def _screenshot(value: str | None) -> str | None:
+    if value is None:
+        return None
+    path = Path(value)
+    if path.is_file():
+        return str(path.resolve())
+    return value
+
+
+def _paths(args: argparse.Namespace):
+    cfg, base = load_app_config(Path.cwd(), args.config)
+    specs = Path(args.specs).resolve() if args.specs else resolve_path(base, cfg.registry.path)
+    feedback = (
+        Path(args.feedback).resolve() if args.feedback else resolve_path(base, cfg.feedback.path)
+    )
+    return cfg, base, specs, feedback

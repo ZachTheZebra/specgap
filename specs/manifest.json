@@ -1,0 +1,20 @@
+{
+  "specs": {
+    "FEAT-0042": {
+      "file": "FEAT-0042.yaml",
+      "sha256": "800c5ed14f55fb580f388f3789a34e6870a2eabd17fddcb5eff397cfb474e66c"
+    },
+    "FEAT-0043": {
+      "file": "FEAT-0043.yaml",
+      "sha256": "de91bcdf4af59f94da9b8769d1b8ab8d5f272450529d7c176f94f9bfe40d5bcd"
+    },
+    "FEAT-0044": {
+      "file": "FEAT-0044.yaml",
+      "sha256": "74e2404a25b18fff7fb6eb5cc085a7742f2f3cb7fe703f89dafbdf63b73ca727"
+    },
+    "FEAT-0050": {
+      "file": "FEAT-0050.yaml",
+      "sha256": "dc2e68a2f24a16f4efada16eac934e974d8878bd3e1991e7d10fa8286f94ba06"
+    }
+  }
+}

@@ -1,0 +1,32 @@
+[project]
+name = "specgap"
+version = "0.1.0"
+description = "Match tester feedback to upstream specs and route a handoff."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{ name = "Zachary Ulibarri" }]
+dependencies = [
+  "pydantic>=2.6",
+  "PyYAML>=6",
+  "fastembed>=0.7.4,<0.8",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+specgap = "specgap.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["specgap*"]
+
+[tool.setuptools.package-data]
+specgap = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

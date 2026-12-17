@@ -1,0 +1,140 @@
+# SpecGap schema
+
+Specs are YAML files in the registry directory (`./specs` by default). One spec per file. The file name is the `spec_id` plus `.yaml`.
+
+## Spec
+
+| Field | Required | Rules |
+| --- | --- | --- |
+| `spec_id` | yes | Unique, immutable. Pattern: starts with a letter, then letters, digits, `.`, `_`, or `-`. |
+| `agent` | yes | Who deposited the spec. |
+| `feature` | yes | Short name of the behavior. |
+| `intent` | yes | What the user can do, in a sentence or two. Scored and reported. It does not by itself mark feedback as specified. |
+| `acceptance_criteria` | yes | One or more concrete, testable statements. |
+| `non_goals` | yes | One or more explicit exclusions. A non-goal that outscores the criteria is out of scope, not a design gap. |
+| `source_files` | no | Paths the spec is expected to touch. |
+| `pages` | yes | URL path prefixes such as `/events`. At least one. `/` covers every path. A feedback URL matches when its path equals the prefix or sits under it. Query strings are ignored. |
+| `created_at` | yes | ISO-8601 timestamp. |
+| `updated_at` | yes | ISO-8601 timestamp, not earlier than `created_at`. |
+| `supersedes` | no | `spec_id` of the spec this one replaces. |
+
+```yaml
+spec_id: FEAT-0044
+agent: design-agent
+feature: CSV export of event list
+intent: Users can download the current filtered event list as a CSV.
+acceptance_criteria:
+  - Export button is visible when the user has the export permission
+  - Clicking export downloads a CSV matching the current filters and sort
+  - File name includes the filter summary and an ISO timestamp
+non_goals:
+  - Exporting the event list as a PDF file
+  - Downloading the event list as an Excel .xlsx workbook
+  - Sending the export on a schedule or by email
+source_files:
+  - src/components/EventList.tsx
+  - src/api/export.ts
+pages:
+  - /events
+created_at: 2026-12-01T00:00:00Z
+updated_at: 2026-12-10T00:00:00Z
+supersedes: FEAT-0042
+```
+
+## Immutability
+
+`specgap deposit` writes the YAML file and records a sha256 in `specs/manifest.json`. `specgap validate` fails if that hash changes. Do not edit a deposited spec in place. Deposit a new `spec_id` and set `supersedes` to the old id.
+
+Other rules:
+
+- `supersedes` must name a deposited spec.
+- A spec cannot supersede itself, and a chain cannot cycle.
+- Two specs cannot supersede the same id.
+- Matching uses only the active spec in a chain: a spec that no other spec supersedes. `FEAT-0042` stays on disk so the history is readable; triage uses `FEAT-0044`.
+
+## Feedback
+
+Stored as one JSON object per file in `./feedback`. `specgap ingest --jsonl` reads a JSONL file and writes those JSON files.
+
+| Field | Required | Rules |
+| --- | --- | --- |
+| `feedback_id` | yes | Filled by ingest when omitted. Must be a single path segment. |
+| `description` | yes | Free text. This is what gets embedded. |
+| `screenshot` | no | Filesystem path or a base64 / data URL. |
+| `page_url` | no | Used to pick specs. Missing URL scores every active spec. |
+| `viewport` | no | For example `1440x900`. |
+| `persona` | no | Role or audience tag. |
+| `timestamp` | yes | ISO-8601. Filled by ingest when omitted. |
+| `status` | yes | `new`, `triaged`, or `resolved`. |
+| `handoff` | no | Written by triage. |
+
+The submitter does not say whether the issue was specified. Triage decides that from the specs.
+
+## Handoff
+
+| Field | Meaning |
+| --- | --- |
+| `classification` | `specified`, `unspecified`, `out_of_scope`, or `needs_review`. |
+| `winning_spec_id` | Spec that held the winning line, or the nearest line when nothing cleared the threshold. |
+| `winning_kind` | `acceptance` or `non_goal`. |
+| `winning_text` | The criterion or non-goal that won. |
+| `score` | Cosine of the winning line. |
+| `acceptance_score` | Best acceptance criterion on the page. |
+| `non_goal_score` | Best non-goal on the page. |
+| `intent_score` | Best intent on the page. Reported only. |
+| `routed_to` | `coding-agent`, `design-agent`, `human-review`, or `none`. |
+| `prompt` | Text an agent can run with. |
+| `considered_specs` | Active specs whose pages covered the feedback URL. |
+
+## Matching
+
+Default embedder: local `BAAI/bge-small-en-v1.5` through fastembed. The first call downloads the weights. No SpecGap service and no API key.
+
+Also available in `specgap.yaml`:
+
+- `embedding.provider: openai` with `embedding.model: text-embedding-3-small` and `OPENAI_API_KEY`.
+- `embedding.provider: lexical` for an offline hashed bag-of-words vector. It misses paraphrases. Use it when the model cannot be downloaded.
+
+For each feedback item SpecGap embeds the description and compares it with cosine similarity to every acceptance criterion, non-goal, and intent on specs that cover the page.
+
+Defaults: `threshold` 0.72, `review_band` 0.10 (floor 0.62), `ambiguity_margin` 0.05.
+
+1. If the best non-goal beats the best criterion and clears the threshold by more than `ambiguity_margin`, classify as `out_of_scope` and route nowhere.
+2. If the non-goal leads, both scores clear the threshold, and the lead is within `ambiguity_margin`, classify as `needs_review`.
+3. If the best criterion clears the threshold, classify as `specified` and route to the coding agent. A tie goes to the criterion. If a non-goal also clears the threshold and trails by at most `ambiguity_margin`, classify as `needs_review` instead.
+4. Otherwise if the better of the two scores is at or above `threshold - review_band`, classify as `needs_review`.
+5. Otherwise classify as `unspecified` and route to the design / spec agent.
+
+`out_of_scope` is not a design gap. The prompt tells the caller the exclusion was written down.
+
+## Config
+
+```yaml
+registry:
+  path: ./specs
+feedback:
+  path: ./feedback
+embedding:
+  provider: fastembed
+  model: BAAI/bge-small-en-v1.5
+threshold: 0.72
+review_band: 0.10
+ambiguity_margin: 0.05
+ci:
+  code_paths: []
+```
+
+Paths in the file are relative to the directory that contains `specgap.yaml`.
+
+## CI link check
+
+`specgap check` looks at the git working tree (and, with `--base REF`, at `REF...HEAD` plus the working tree). It fails when a product-code path changed and the same change neither:
+
+- touches a `specs/*.yaml` file, nor
+- contains `Spec-Id: <deposited-id>` in the diff or in a commit message in the range.
+
+These paths are not product code: `specs/`, `feedback/`, `tests/`, `docs/`, `.github/`, `specgap/static/`, and the root docs (`README.md`, `SPEC_SCHEMA.md`, `specgap.yaml`, `pyproject.toml`, `LICENSE`, `.gitignore`).
+
+Set `ci.code_paths` to a list of prefixes when only some directories count, for example `["src", "app"]`.
+
+Exit codes: `0` linked or no code changes, `1` unlinked code, `2` git could not be inspected.

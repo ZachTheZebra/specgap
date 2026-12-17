@@ -1,0 +1,10 @@
+registry:
+  path: ./specs
+feedback:
+  path: ./feedback
+embedding:
+  provider: fastembed
+  model: BAAI/bge-small-en-v1.5
+threshold: 0.72
+review_band: 0.10
+ambiguity_margin: 0.05

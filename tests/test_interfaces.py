@@ -1,0 +1,196 @@
+import json
+import subprocess
+import sys
+import threading
+import urllib.request
+from pathlib import Path
+
+from specgap.mcp_server import _read_message, _write_message
+from specgap.serve import make_server
+from specgap.models import AppConfig
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _message(proc, payload: dict) -> dict:
+    assert proc.stdin is not None and proc.stdout is not None
+    _write_message(proc.stdin, payload)
+    message = _read_message(proc.stdout)
+    assert message is not None
+    return message
+
+
+def test_mcp_lists_and_deposits(tmp_path: Path):
+    (tmp_path / "specgap.yaml").write_text(
+        "registry:\n  path: ./specs\nfeedback:\n  path: ./feedback\n"
+        "embedding:\n  provider: lexical\n"
+    )
+    (tmp_path / "specs").mkdir()
+    (tmp_path / "feedback").mkdir()
+    (tmp_path / "feedback" / "FB-open.json").write_text(
+        json.dumps(
+            {
+                "feedback_id": "FB-open",
+                "description": "hello",
+                "timestamp": "2026-12-17T00:00:00Z",
+                "status": "new",
+            }
+        )
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "specgap", "mcp"],
+        cwd=tmp_path,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    try:
+        init = _message(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2024-11-05"},
+            },
+        )
+        assert init["result"]["serverInfo"]["name"] == "specgap"
+        _write_message(proc.stdin, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+        tools = _message(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        names = {tool["name"] for tool in tools["result"]["tools"]}
+        assert names == {
+            "list_open_feedback",
+            "classify_feedback",
+            "triage",
+            "get_spec",
+            "deposit_spec",
+        }
+        listed = _message(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "list_open_feedback", "arguments": {}},
+            },
+        )
+        body = json.loads(listed["result"]["content"][0]["text"])
+        assert body[0]["feedback_id"] == "FB-open"
+        deposited = _message(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "deposit_spec",
+                    "arguments": {
+                        "spec_id": "FEAT-9",
+                        "agent": "design-agent",
+                        "feature": "Export",
+                        "intent": "Download a CSV.",
+                        "acceptance_criteria": ["Export button is visible"],
+                        "non_goals": ["PDF export"],
+                        "pages": ["/events"],
+                        "created_at": "2026-12-01T00:00:00Z",
+                        "updated_at": "2026-12-01T00:00:00Z",
+                    },
+                },
+            },
+        )
+        assert deposited["result"]["isError"] is False
+        fetched = _message(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {"name": "get_spec", "arguments": {"spec_id": "FEAT-9"}},
+            },
+        )
+        spec = json.loads(fetched["result"]["content"][0]["text"])
+        assert spec["spec_id"] == "FEAT-9"
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+def test_serve_accepts_feedback(tmp_path: Path):
+    specs = tmp_path / "specs"
+    feedback = tmp_path / "feedback"
+    specs.mkdir()
+    feedback.mkdir()
+    from datetime import datetime, timezone
+
+    from specgap.registry import deposit_spec
+    from specgap.models import Spec
+
+    deposit_spec(
+        specs,
+        Spec.model_validate(
+            {
+                "spec_id": "FEAT-1",
+                "agent": "design-agent",
+                "feature": "Export",
+                "intent": "Download a CSV.",
+                "acceptance_criteria": ["Export button is visible"],
+                "non_goals": ["PDF export"],
+                "pages": ["/events"],
+                "created_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
+                "updated_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
+            }
+        ),
+    )
+    config = AppConfig.model_validate({"embedding": {"provider": "lexical"}})
+    server = make_server("127.0.0.1", 0, specs, feedback, config)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        page = urllib.request.urlopen(f"http://127.0.0.1:{port}/")
+        assert b"widget.js" in page.read()
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/feedback",
+            data=json.dumps(
+                {
+                    "description": "the export button is grayed out",
+                    "page_url": "https://pto.example.com/events",
+                    "viewport": "1440x900",
+                }
+            ).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        payload = json.load(urllib.request.urlopen(request))
+        assert payload["handoff"]["classification"] in {
+            "specified",
+            "unspecified",
+            "out_of_scope",
+            "needs_review",
+        }
+        stored = list(feedback.glob("*.json"))
+        assert len(stored) == 1
+        assert json.loads(stored[0].read_text())["status"] == "triaged"
+    finally:
+        server.shutdown()
+
+
+def test_cli_validate_ingest_and_tune():
+    validate = subprocess.run(
+        [sys.executable, "-m", "specgap", "validate"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert validate.returncode == 0, validate.stderr
+    assert "4 specs, 3 active" in validate.stdout
+
+    tune = subprocess.run(
+        [sys.executable, "-m", "specgap", "tune"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert tune.returncode == 0, tune.stderr
+    assert "does not fit a threshold" in tune.stdout
+    assert "0.72" in tune.stdout

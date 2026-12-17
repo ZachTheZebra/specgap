@@ -1,0 +1,11 @@
+{
+  "feedback_id": "FB-status-closed",
+  "description": "The status filter is missing the Closed option",
+  "screenshot": null,
+  "page_url": "https://pto.example.com/events?status=open",
+  "viewport": "1440x900",
+  "persona": "qa",
+  "timestamp": "2026-12-17T15:04:00Z",
+  "status": "new",
+  "handoff": null
+}

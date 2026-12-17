@@ -1,0 +1,19 @@
+spec_id: FEAT-0042
+agent: design-agent
+feature: CSV export of event list
+intent: Users can download the current filtered event list as a CSV.
+acceptance_criteria:
+  - Export button is visible when the user has the export permission
+  - Clicking export downloads a CSV matching the current filters and sort
+  - File name includes the filter summary and timestamp
+non_goals:
+  - Exporting the event list as a PDF file
+  - Downloading the event list as an Excel .xlsx workbook
+  - Sending the export on a schedule or by email
+source_files:
+  - src/components/EventList.tsx
+  - src/api/export.ts
+pages:
+  - /events
+created_at: 2026-12-01T00:00:00Z
+updated_at: 2026-12-01T00:00:00Z

@@ -1,0 +1,11 @@
+{
+  "feedback_id": "FB-filename",
+  "description": "The downloaded file name should include an ISO timestamp",
+  "screenshot": null,
+  "page_url": "https://pto.example.com/events",
+  "viewport": "1440x900",
+  "persona": "qa",
+  "timestamp": "2026-12-17T15:06:00Z",
+  "status": "new",
+  "handoff": null
+}

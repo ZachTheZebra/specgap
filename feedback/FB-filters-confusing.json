@@ -1,0 +1,11 @@
+{
+  "feedback_id": "FB-filters-confusing",
+  "description": "The filter area is confusing",
+  "screenshot": null,
+  "page_url": "https://pto.example.com/events",
+  "viewport": "390x844",
+  "persona": "new-hire",
+  "timestamp": "2026-12-17T15:03:00Z",
+  "status": "new",
+  "handoff": null
+}
