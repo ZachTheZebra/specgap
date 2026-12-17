@@ -50,6 +50,7 @@ def ingest_feedback(
     page_url: str | None = None,
     viewport: str | None = None,
     persona: str | None = None,
+    context: str | None = None,
     feedback_id: str | None = None,
     timestamp: datetime | None = None,
     status: str = "new",
@@ -61,6 +62,7 @@ def ingest_feedback(
         page_url=page_url,
         viewport=viewport,
         persona=persona,
+        context=context,
         timestamp=timestamp or datetime.now(timezone.utc),
         status=status,  # type: ignore[arg-type]
     )

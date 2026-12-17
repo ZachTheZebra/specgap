@@ -95,6 +95,7 @@ class Feedback(BaseModel):
     page_url: str | None = None
     viewport: str | None = None
     persona: str | None = None
+    context: str | None = None
     timestamp: datetime
     status: FeedbackStatus = "new"
     handoff: Handoff | None = None
@@ -113,6 +114,14 @@ class Feedback(BaseModel):
         if not value:
             raise ValueError("description is required")
         return value
+
+    @field_validator("context")
+    @classmethod
+    def strip_context(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
 
 
 class RegistryConfig(BaseModel):

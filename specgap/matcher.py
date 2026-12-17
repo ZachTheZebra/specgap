@@ -1,5 +1,6 @@
 """Score feedback against acceptance criteria and non-goals."""
 
+import re
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
@@ -63,10 +64,53 @@ def covers(spec: Spec, page_url: str | None) -> bool:
     if page_url is None or not page_url.strip():
         return True
     path = page_path(page_url)
-    for page in spec.pages:
-        if page == "/" or path == page or path.startswith(page + "/"):
-            return True
-    return False
+    return any(_page_match(page, path) for page in spec.pages)
+
+
+def _page_match(page: str, path: str) -> bool:
+    if page == "/":
+        return True
+    if "*" not in page:
+        return path == page or path.startswith(page + "/")
+    return _glob_regex(page).match(path) is not None
+
+
+def _glob_regex(page: str) -> re.Pattern[str]:
+    parts: list[str] = []
+    index = 0
+    while index < len(page):
+        if page.startswith("**", index):
+            parts.append(".*")
+            index += 2
+        elif page[index] == "*":
+            parts.append("[^/]*")
+            index += 1
+        else:
+            parts.append(re.escape(page[index]))
+            index += 1
+    return re.compile("^" + "".join(parts) + "$")
+
+
+def feedback_text(item: Feedback) -> str:
+    """Text that gets embedded. Context is extra, not a page selector."""
+    if item.context:
+        return f"{item.description}\n{item.context}"
+    return item.description
+
+
+@dataclass(frozen=True)
+class LineScore:
+    spec_id: str
+    kind: Kind
+    text: str
+    score: float
+
+
+@dataclass
+class Explanation:
+    handoff: Handoff
+    acceptance: list[LineScore]
+    non_goals: list[LineScore]
 
 
 @dataclass
@@ -111,18 +155,22 @@ class Matcher:
             for (spec, kind, text), vector in zip(meta, vectors)
         ]
 
-    def classify_many(self, items: list[Feedback]) -> list[Handoff]:
+    def explain_many(self, items: list[Feedback]) -> list[Explanation]:
         if not items:
             return []
-        vectors = self.embedder.embed([item.description for item in items])
-        return [
-            self._score(item, vector) for item, vector in zip(items, vectors)
-        ]
+        vectors = self.embedder.embed([feedback_text(item) for item in items])
+        return [self._score(item, vector) for item, vector in zip(items, vectors)]
+
+    def explain(self, item: Feedback) -> Explanation:
+        return self.explain_many([item])[0]
+
+    def classify_many(self, items: list[Feedback]) -> list[Handoff]:
+        return [explanation.handoff for explanation in self.explain_many(items)]
 
     def classify(self, item: Feedback) -> Handoff:
-        return self.classify_many([item])[0]
+        return self.explain(item).handoff
 
-    def _score(self, item: Feedback, vector: list[float]) -> Handoff:
+    def _score(self, item: Feedback, vector: list[float]) -> Explanation:
         considered = [spec for spec in self.specs if covers(spec, item.page_url)]
         considered_ids = [spec.spec_id for spec in considered]
         allowed = set(considered_ids)
@@ -135,7 +183,7 @@ class Matcher:
             candidate.score = cosine(vector, candidate.vector)
 
         if not relevant:
-            return _handoff(
+            handoff = _handoff(
                 item,
                 "unspecified",
                 None,
@@ -146,6 +194,7 @@ class Matcher:
                 considered_ids,
                 _prompt(item, "unspecified", None, None, None),
             )
+            return Explanation(handoff, [], [])
 
         best_acceptance = _best(relevant, "acceptance")
         best_non_goal = _best(relevant, "non_goal")
@@ -162,7 +211,7 @@ class Matcher:
         )
         winner = _winner(label, best_acceptance, best_non_goal)
         score = winner.score if winner else max(acceptance_score, non_goal_score)
-        return _handoff(
+        handoff = _handoff(
             item,
             label,
             winner,
@@ -173,6 +222,20 @@ class Matcher:
             considered_ids,
             _prompt(item, label, winner, acceptance_score, non_goal_score),
         )
+        return Explanation(
+            handoff,
+            _ranked(relevant, "acceptance"),
+            _ranked(relevant, "non_goal"),
+        )
+
+
+def _ranked(candidates: list[Candidate], kind: Kind) -> list[LineScore]:
+    pool = [candidate for candidate in candidates if candidate.kind == kind]
+    pool.sort(key=lambda candidate: candidate.score, reverse=True)
+    return [
+        LineScore(candidate.spec.spec_id, candidate.kind, candidate.text, candidate.score)
+        for candidate in pool
+    ]
 
 
 def _best(candidates: list[Candidate], kind: Kind) -> Candidate | None:
@@ -235,6 +298,8 @@ def _prompt(
     persona = item.persona or "unspecified"
     screenshot = item.screenshot or "none"
     header = f"Feedback ({page}, persona {persona}): {item.description}\nScreenshot: {screenshot}"
+    if item.context:
+        header += f"\nContext: {item.context}"
     if label == "unspecified" and winner is None and not item.page_url:
         return (
             "Design gap. No active spec was available to score.\n"

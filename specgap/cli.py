@@ -11,9 +11,9 @@ from pydantic import ValidationError
 
 from specgap.check import CheckError, check_linked_specs, git_root
 from specgap.config import load_app_config, resolve_path
-from specgap.embedder import make_embedder
+from specgap.embedder import LexicalEmbedder, make_embedder
 from specgap.feedback_store import ingest_feedback, ingest_jsonl, ingest_mapping, load_feedback, save_feedback
-from specgap.matcher import Matcher
+from specgap.matcher import Explanation, Matcher
 from specgap.models import Handoff, Spec
 from specgap.registry import RegistryError, active_specs, deposit_spec, load_specs, validate_registry
 
@@ -61,13 +61,26 @@ def _parser() -> argparse.ArgumentParser:
     ingest.add_argument("--viewport")
     ingest.add_argument("--persona")
     ingest.add_argument("--screenshot")
+    ingest.add_argument("--context", help="extra text embedded with the description, such as a feature flag")
     ingest.set_defaults(func=cmd_ingest)
 
     triage = sub.add_parser("triage", parents=[common], help="classify feedback and store handoffs")
     triage.add_argument("--open", action="store_true", help="only status=new (this is the default)")
     triage.add_argument("--all", action="store_true", help="also reclassify items already triaged")
     triage.add_argument("--threshold", type=float)
+    triage.add_argument("--verbose", action="store_true", help="print the top acceptance lines and non-goals")
     triage.set_defaults(func=cmd_triage)
+
+    explain = sub.add_parser("explain", parents=[common], help="show why one feedback item scored as it did")
+    explain.add_argument("feedback_id")
+    explain.set_defaults(func=cmd_explain)
+
+    resolve = sub.add_parser("resolve", parents=[common], help="mark one feedback item resolved")
+    resolve.add_argument("feedback_id")
+    resolve.set_defaults(func=cmd_resolve)
+
+    demo = sub.add_parser("demo", help="print three handoffs with the offline lexical embedder")
+    demo.set_defaults(func=cmd_demo)
 
     tune = sub.add_parser("tune", parents=[common], help="show the threshold; fitting is not implemented")
     tune.add_argument("--corpus", type=Path)
@@ -135,6 +148,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         page_url=args.page_url,
         viewport=args.viewport,
         persona=args.persona,
+        context=args.context,
     )
     print(item.feedback_id)
     return 0
@@ -150,13 +164,115 @@ def cmd_triage(args: argparse.Namespace) -> int:
     if not items:
         print("no feedback to triage")
         return 0
-    handoffs = _classify(cfg, specs_dir, items, args.threshold)
-    for item, handoff in zip(items, handoffs):
+    explanations = _explain(cfg, specs_dir, items, args.threshold)
+    for item, explanation in zip(items, explanations):
         item.status = "triaged"
-        item.handoff = handoff
+        item.handoff = explanation.handoff
         save_feedback(feedback_dir, item)
-        print(format_handoff(handoff))
+        print(format_handoff(explanation.handoff))
+        if args.verbose:
+            print(
+                format_scores(
+                    explanation,
+                    threshold=cfg.threshold if args.threshold is None else args.threshold,
+                    review_band=cfg.review_band,
+                    ambiguity_margin=cfg.ambiguity_margin,
+                )
+            )
         print()
+    return 0
+
+
+def cmd_explain(args: argparse.Namespace) -> int:
+    cfg, _base, specs_dir, feedback_dir = _paths(args)
+    item = next(
+        (found for found in load_feedback(feedback_dir) if found.feedback_id == args.feedback_id),
+        None,
+    )
+    if item is None:
+        raise ValueError(f"unknown feedback {args.feedback_id}")
+    explanation = _explain(cfg, specs_dir, [item], None)[0]
+    print(format_handoff(explanation.handoff))
+    print(
+        format_scores(
+            explanation,
+            threshold=cfg.threshold,
+            review_band=cfg.review_band,
+            ambiguity_margin=cfg.ambiguity_margin,
+        )
+    )
+    return 0
+
+
+def cmd_resolve(args: argparse.Namespace) -> int:
+    _cfg, _base, _specs, feedback_dir = _paths(args)
+    item = next(
+        (found for found in load_feedback(feedback_dir) if found.feedback_id == args.feedback_id),
+        None,
+    )
+    if item is None:
+        raise ValueError(f"unknown feedback {args.feedback_id}")
+    item.status = "resolved"
+    save_feedback(feedback_dir, item)
+    print(f"resolved {item.feedback_id}")
+    return 0
+
+
+def cmd_demo(_args: argparse.Namespace) -> int:
+    from datetime import datetime, timezone
+
+    spec = Spec.model_validate(
+        {
+            "spec_id": "DEMO-1",
+            "agent": "design-agent",
+            "feature": "CSV export",
+            "intent": "Users can download the current list as a CSV.",
+            "acceptance_criteria": [
+                "Export button is visible when the user has the export permission"
+            ],
+            "non_goals": ["PDF export"],
+            "pages": ["/events"],
+            "created_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
+            "updated_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
+        }
+    )
+    moment = datetime(2026, 12, 17, tzinfo=timezone.utc)
+    notes = [
+        ("DEMO-specified", "The export button is not visible when the user has the export permission"),
+        ("DEMO-excluded", "I want PDF export"),
+        ("DEMO-gap", "The columns look odd"),
+    ]
+    from specgap.models import Feedback
+
+    items = [
+        Feedback(
+            feedback_id=feedback_id,
+            description=description,
+            page_url="https://example.com/events",
+            timestamp=moment,
+        )
+        for feedback_id, description in notes
+    ]
+    matcher = Matcher(
+        [spec],
+        LexicalEmbedder(),
+        threshold=0.72,
+        review_band=0.10,
+        ambiguity_margin=0.05,
+    )
+    for explanation in matcher.explain_many(items):
+        print(format_handoff(explanation.handoff))
+        print(
+            format_scores(
+                explanation,
+                threshold=0.72,
+                review_band=0.10,
+                ambiguity_margin=0.05,
+            )
+        )
+        print()
+    print("Demo used the lexical embedder. No model was downloaded.")
+    print("Lexical matching misses paraphrases. The shipped corpus uses specgap triage.")
     return 0
 
 
@@ -213,6 +329,38 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def format_scores(
+    explanation: Explanation,
+    *,
+    threshold: float,
+    review_band: float,
+    ambiguity_margin: float,
+    limit: int = 3,
+) -> str:
+    handoff = explanation.handoff
+    lines = [
+        (
+            f"  scores: acceptance {handoff.acceptance_score:.3f}, "
+            f"non-goal {handoff.non_goal_score:.3f}, intent {handoff.intent_score:.3f}"
+        ),
+        (
+            f"  rule: threshold {threshold:.2f}, review floor {threshold - review_band:.2f}, "
+            f"ambiguity margin {ambiguity_margin:.2f}"
+        ),
+        "  top acceptance:",
+    ]
+    lines.extend(_rank_lines(explanation.acceptance, limit))
+    lines.append("  top non-goals:")
+    lines.extend(_rank_lines(explanation.non_goals, limit))
+    return "\n".join(lines)
+
+
+def _rank_lines(rows, limit: int) -> list[str]:
+    if not rows:
+        return ["    -"]
+    return [f"    {row.score:.3f}  {row.spec_id}  {row.text}" for row in rows[:limit]]
+
+
 def format_handoff(handoff: Handoff) -> str:
     lines = [
         handoff.feedback_id,
@@ -228,7 +376,7 @@ def format_handoff(handoff: Handoff) -> str:
     return "\n".join(lines)
 
 
-def _classify(cfg, specs_dir: Path, items, threshold: float | None):
+def _explain(cfg, specs_dir: Path, items, threshold: float | None) -> list[Explanation]:
     matcher = Matcher(
         load_specs(specs_dir),
         make_embedder(cfg.embedding.provider, cfg.embedding.model, cfg.embedding.dimensions),
@@ -236,7 +384,7 @@ def _classify(cfg, specs_dir: Path, items, threshold: float | None):
         review_band=cfg.review_band,
         ambiguity_margin=cfg.ambiguity_margin,
     )
-    return matcher.classify_many(items)
+    return matcher.explain_many(items)
 
 
 def _watch(inbox: Path, feedback_dir: Path) -> int:

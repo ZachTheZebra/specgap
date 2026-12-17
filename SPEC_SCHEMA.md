@@ -13,7 +13,7 @@ Specs are YAML files in the registry directory (`./specs` by default). One spec 
 | `acceptance_criteria` | yes | One or more concrete, testable statements. |
 | `non_goals` | yes | One or more explicit exclusions. A non-goal that outscores the criteria is out of scope, not a design gap. |
 | `source_files` | no | Paths the spec is expected to touch. |
-| `pages` | yes | URL path prefixes such as `/events`. At least one. `/` covers every path. A feedback URL matches when its path equals the prefix or sits under it. Query strings are ignored. |
+| `pages` | yes | URL paths. At least one. A pattern with no `*` is a prefix: the feedback path equals it or sits under it. `/` covers every path. `*` is one segment (`/events/*/edit`). `**` is the remainder (`/events/**`). Query strings are ignored. |
 | `created_at` | yes | ISO-8601 timestamp. |
 | `updated_at` | yes | ISO-8601 timestamp, not earlier than `created_at`. |
 | `supersedes` | no | `spec_id` of the spec this one replaces. |
@@ -59,16 +59,19 @@ Stored as one JSON object per file in `./feedback`. `specgap ingest --jsonl` rea
 | Field | Required | Rules |
 | --- | --- | --- |
 | `feedback_id` | yes | Filled by ingest when omitted. Must be a single path segment. |
-| `description` | yes | Free text. This is what gets embedded. |
-| `screenshot` | no | Filesystem path or a base64 / data URL. |
+| `description` | yes | Free text. Embedded on its own, or with `context` when that field is set. |
+| `screenshot` | no | Filesystem path or a base64 / data URL, stored on the machine that accepted the note. The shipped examples use `feedback/screenshots/*.png`. |
 | `page_url` | no | Used to pick specs. Missing URL scores every active spec. |
 | `viewport` | no | For example `1440x900`. |
 | `persona` | no | Role or audience tag. |
+| `context` | no | Extra text embedded with the description: a feature flag, a component name, a channel. Blank becomes omitted. It does not select pages. |
 | `timestamp` | yes | ISO-8601. Filled by ingest when omitted. |
 | `status` | yes | `new`, `triaged`, or `resolved`. |
 | `handoff` | no | Written by triage. |
 
 The submitter does not say whether the issue was specified. Triage decides that from the specs.
+
+`specgap explain <feedback_id>` prints the handoff plus the top three acceptance criteria and the top three non-goals with scores. It does not change `status` or `handoff`. `specgap triage --verbose` prints the same scores and does store the handoff. `specgap resolve <feedback_id>` sets `status` to `resolved`. Triage skips resolved items. Resolve does not edit a spec.
 
 ## Handoff
 
@@ -95,7 +98,9 @@ Also available in `specgap.yaml`:
 - `embedding.provider: openai` with `embedding.model: text-embedding-3-small` and `OPENAI_API_KEY`.
 - `embedding.provider: lexical` for an offline hashed bag-of-words vector. It misses paraphrases. Use it when the model cannot be downloaded.
 
-For each feedback item SpecGap embeds the description and compares it with cosine similarity to every acceptance criterion, non-goal, and intent on specs that cover the page.
+For each feedback item SpecGap embeds the description, with `context` on the following line when it is set, and compares it with cosine similarity to every acceptance criterion, non-goal, and intent on specs that cover the page.
+
+Page matching uses the URL path. `https://host/events?status=open` is `/events`. A hash route such as `https://host/#/events/1` is `/`, because the route is in the fragment. Send the app route as `page_url`. A pattern with no `*` stays a prefix match. There is no regex syntax.
 
 Defaults: `threshold` 0.72, `review_band` 0.10 (floor 0.62), `ambiguity_margin` 0.05.
 
@@ -138,3 +143,11 @@ These paths are not product code: `specs/`, `feedback/`, `tests/`, `docs/`, `.gi
 Set `ci.code_paths` to a list of prefixes when only some directories count, for example `["src", "app"]`.
 
 Exit codes: `0` linked or no code changes, `1` unlinked code, `2` git could not be inspected.
+
+Recommended workflow in an app repo:
+
+1. Deposit the spec, then write the code it describes. A new behavior is a new `specs/*.yaml` with `supersedes` in the same change. Any spec-file change links the diff.
+2. A refactor or a fix already covered by a deposited spec cites that id: `Spec-Id: FEAT-0044` in the commit message or the diff. `specgap check --base REF` reads commit messages between `REF` and `HEAD`.
+3. Set `ci.code_paths` when only some trees should count, so docs and generated files stay quiet.
+
+The marker is a link. The check passes when it names any deposited id, including an id that does not describe the diff. Cite a spec only when that spec already covers the change. This library does not run `specgap check` on itself.

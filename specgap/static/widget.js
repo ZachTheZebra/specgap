@@ -26,6 +26,7 @@
     '<label>What happened?<br><textarea name="description" required rows="4" style="width:100%"></textarea></label>',
     '<label>Page URL<br><input name="page_url" style="width:100%"></label>',
     '<label>Persona<br><input name="persona" style="width:100%"></label>',
+    '<label>Context<br><input name="context" placeholder="feature flag, component" style="width:100%"></label>',
     '<label>Screenshot<br><input name="screenshot" type="file" accept="image/*"></label>',
     '<button type="submit">Send</button>',
     '<pre class="result" style="white-space:pre-wrap"></pre>',
@@ -43,6 +44,7 @@
         description: panel.elements.description.value,
         page_url: panel.elements.page_url.value,
         persona: panel.elements.persona.value || null,
+        context: panel.elements.context.value || null,
         viewport: window.innerWidth + "x" + window.innerHeight,
         screenshot: screenshot,
       };

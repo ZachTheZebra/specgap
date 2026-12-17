@@ -31,6 +31,7 @@ graph TD
 2. Testers submit feedback through the local widget, the CLI, or a JSON file.
 3. SpecGap embeds the feedback and scores it against every active spec covering that page.
 4. The agent graph receives a structured handoff: classification, winning spec id, similarity score, and a prompt.
+5. The agent acts on `routed_to`, then a person or the agent marks the item resolved or deposits an amended spec.
 
 ## Why Non-Goals Matter
 
@@ -42,9 +43,12 @@ Python 3.11 or newer.
 
 ```bash
 pip install -e ".[dev]"
+specgap demo
 ```
 
-The default embedder is local (`BAAI/bge-small-en-v1.5` via fastembed). The first triage downloads the model into the Hugging Face cache. No API key and no SpecGap service.
+`specgap demo` is the one-command look. It uses an offline lexical embedder, downloads nothing, and writes no files. Lexical matching misses paraphrases. The shipped notes in this repo are scored by the local model.
+
+The default embedder is local (`BAAI/bge-small-en-v1.5` via fastembed, about 70 MB). The first `specgap triage` or `specgap explain` downloads it. On a typical connection that is under a minute, and the weights stay cached after that. No API key and no SpecGap service.
 
 To use OpenAI instead:
 
@@ -54,18 +58,96 @@ embedding:
   model: text-embedding-3-small
 ```
 
-Set `OPENAI_API_KEY`. `embedding.provider: lexical` is an offline bag-of-words fallback that misses paraphrases.
+Set `OPENAI_API_KEY`. `embedding.provider: lexical` is the same bag-of-words embedder the demo uses.
 
 ## Quick Start
 
-From this repo:
+From this repo, after install:
+
+```bash
+specgap demo
+```
+
+That prints three handoffs, including the prompt an agent would run:
+
+```text
+DEMO-specified
+  classification: specified
+  winning_spec: DEMO-1
+  match: Export button is visible when the user has the export permission
+  score: 0.905
+  routed_to: coding-agent
+  considered: DEMO-1
+  prompt: |
+    Bug against DEMO-1 (CSV export).
+    The feedback matches this acceptance criterion:
+    Export button is visible when the user has the export permission
+
+    Feedback (https://example.com/events, persona unspecified): The export button is not visible when the user has the export permission
+    Screenshot: none
+
+    Fix the implementation so this criterion holds. Do not expand scope beyond the spec.
+  scores: acceptance 0.905, non-goal 0.252, intent 0.000
+  rule: threshold 0.72, review floor 0.62, ambiguity margin 0.05
+  top acceptance:
+    0.905  DEMO-1  Export button is visible when the user has the export permission
+  top non-goals:
+    0.252  DEMO-1  PDF export
+
+DEMO-excluded
+  classification: out_of_scope
+  winning_spec: DEMO-1
+  match: PDF export
+  score: 0.775
+  routed_to: none
+  considered: DEMO-1
+  prompt: |
+    Out of scope for DEMO-1 (CSV export).
+    The feedback matches this non-goal:
+    PDF export
+
+    Feedback (https://example.com/events, persona unspecified): I want PDF export
+    Screenshot: none
+
+    Do not treat this as a bug or a design gap. The spec explicitly excludes it.
+  scores: acceptance 0.195, non-goal 0.775, intent 0.000
+  rule: threshold 0.72, review floor 0.62, ambiguity margin 0.05
+  top acceptance:
+    0.195  DEMO-1  Export button is visible when the user has the export permission
+  top non-goals:
+    0.775  DEMO-1  PDF export
+
+DEMO-gap
+  classification: unspecified
+  winning_spec: DEMO-1
+  match: Export button is visible when the user has the export permission
+  score: 0.000
+  routed_to: design-agent
+  considered: DEMO-1
+  prompt: |
+    Design gap. No acceptance criterion or non-goal covers this feedback.
+    Nearest spec DEMO-1 (CSV export), acceptance: Export button is visible when the user has the export permission
+    Feedback (https://example.com/events, persona unspecified): The columns look odd
+    Screenshot: none
+
+    Reconsider the spec. Do not patch the code as if this were a bug.
+  scores: acceptance 0.000, non-goal 0.000, intent 0.000
+  rule: threshold 0.72, review floor 0.62, ambiguity margin 0.05
+  top acceptance:
+    0.000  DEMO-1  Export button is visible when the user has the export permission
+  top non-goals:
+    0.000  DEMO-1  PDF export
+
+Demo used the lexical embedder. No model was downloaded.
+Lexical matching misses paraphrases. The shipped corpus uses specgap triage.
+```
+
+The shipped corpus uses the local model. `specgap explain` prints the same shape and does not write the handoff back:
 
 ```bash
 specgap validate
-specgap triage --open
+specgap explain FB-export-grayed
 ```
-
-`validate` checks the YAML, the supersedes links, and the deposit hashes. `triage` classifies every feedback item with status `new`, prints the handoff, and stores it on the item. Two of the shipped notes come out like this:
 
 ```text
 FB-export-grayed
@@ -74,14 +156,31 @@ FB-export-grayed
   match: Export button is visible when the user has the export permission
   score: 0.810
   routed_to: coding-agent
+  considered: FEAT-0043, FEAT-0044
+  prompt: |
+    Bug against FEAT-0044 (CSV export of event list).
+    The feedback matches this acceptance criterion:
+    Export button is visible when the user has the export permission
 
-FB-pdf-export
-  classification: out_of_scope
-  winning_spec: FEAT-0044
-  match: Exporting the event list as a PDF file
-  score: 0.801
-  routed_to: none
+    Feedback (https://pto.example.com/events, persona qa): the export button is grayed out
+    Screenshot: feedback/screenshots/export-button.png
+
+    Fix the implementation so this criterion holds. Do not expand scope beyond the spec.
+  scores: acceptance 0.810, non-goal 0.675, intent 0.573
+  rule: threshold 0.72, review floor 0.62, ambiguity margin 0.05
+  top acceptance:
+    0.810  FEAT-0044  Export button is visible when the user has the export permission
+    0.720  FEAT-0044  Clicking export downloads a CSV matching the current filters and sort
+    0.597  FEAT-0044  File name includes the filter summary and an ISO timestamp
+  top non-goals:
+    0.675  FEAT-0044  Sending the export on a schedule or by email
+    0.665  FEAT-0044  Exporting the event list as a PDF file
+    0.600  FEAT-0044  Downloading the event list as an Excel .xlsx workbook
 ```
+
+`specgap explain FB-pdf-export` is the out-of-scope twin. The winning line is the PDF non-goal at 0.801, `routed_to` is `none`, and the prompt says the spec explicitly excludes it. The screenshot on that note is `feedback/screenshots/pdf-request.png`.
+
+`specgap triage --open` classifies every item with status `new`, prints the handoff, and stores it. Add `--verbose` for the same top-three scores `explain` prints. `specgap triage --all` reclassifies items that are already triaged. Resolved items are skipped.
 
 Config lives in `specgap.yaml`:
 
@@ -98,13 +197,14 @@ review_band: 0.10
 ambiguity_margin: 0.05
 ```
 
-Ingest one note:
+Ingest one note. `--context` is extra text embedded with the description (a feature flag, a component name). It does not pick which specs are considered.
 
 ```bash
 specgap ingest --text "the export button is grayed out" \
   --url https://pto.example.com/events \
   --viewport 1440x900 \
-  --persona qa
+  --persona qa \
+  --context "component=ExportButton flag=export_v2"
 ```
 
 Or a JSON object, a JSONL file, or a folder of JSON files:
@@ -121,7 +221,7 @@ Deposit a new spec. The id is frozen after this; amendments are a new file with 
 specgap deposit specs/FEAT-0099.yaml
 ```
 
-The widget posts to a local server and shows the classification:
+The widget is a local form on the machine running the server:
 
 ```bash
 specgap serve
@@ -130,9 +230,28 @@ specgap serve
 
 `specgap tune` prints the current threshold. Fitting a threshold from a labeled corpus is not implemented.
 
+## Agent workflow
+
+This is the loop a team wires up. SpecGap stops at the handoff object. The agent graph owns what happens after `routed_to`.
+
+1. **Deposit the spec** before the code: `specgap deposit specs/FEAT-0099.yaml`.
+2. **Write the code** the spec names. Commit the spec file with the code. When the deposited spec already covers the change, a `Spec-Id: FEAT-0099` line in the commit message is enough for `specgap check`.
+3. **Feedback arrives** from the widget, `specgap ingest`, or a JSON file. Status stays `new`.
+4. **Triage.** `specgap triage` stores a handoff on each open item. `specgap explain FB-...` shows why, including the top three acceptance criteria and non-goals, and leaves the file alone.
+5. **Hand off.** Read `routed_to` and run `prompt`:
+   - `coding-agent` — the behavior was specified. The prompt names the failing criterion. Fix the implementation inside that spec.
+   - `design-agent` — nothing in the active specs covers it. Reconsider the spec. Deposit a new `spec_id` if the behavior should exist.
+   - `none` — a non-goal won. Leave the code and the spec as they are.
+   - `human-review` — the score is near the threshold, or a criterion and a non-goal are too close. A person decides before any agent edits.
+6. **Close the loop.** `specgap resolve FB-...` sets status to `resolved` after the fix or the decision lands. Resolve does not edit a spec. A behavior change is a new spec with `supersedes`, then `specgap deposit`.
+
+The same object is `specgap.classify_feedback` in process, and the MCP tool `classify_feedback` (pass `feedback_id` to store the handoff, or `description` for a one-off). Both accept `context`.
+
 ## Example corpus
 
 The specs in `specs/` and the notes in `feedback/` are enough to see every route. `FEAT-0044` replaces `FEAT-0042`, so the old export spec is on disk and is not scored. Filters and export both cover `/events`. Notification settings cover `/settings` only.
+
+`FB-export-grayed` and `FB-pdf-export` point at placeholder screenshots under `feedback/screenshots/` so the widget path shows up in the prompt. Those notes stay `status: new` in the repo.
 
 | Feedback | Classification | Routes to |
 | --- | --- | --- |
@@ -157,7 +276,25 @@ Scores are cosine similarity against the lines of the specs that cover the page.
 | Best score in [0.62, 0.72) | needs review | human review |
 | Best score < 0.62 | unspecified | design / spec agent |
 
-Change `threshold`, `review_band`, and `ambiguity_margin` in `specgap.yaml`. Re-run `specgap triage --all` after you do.
+Change `threshold`, `review_band`, and `ambiguity_margin` in `specgap.yaml`. Re-run `specgap triage --all` after you do. When a label looks wrong, `specgap explain <feedback_id>` prints the acceptance score, the non-goal score, the review floor (`threshold - review_band`), and the top three lines of each kind.
+
+## Pages and extra context
+
+Page matching uses the URL path. The query string is dropped, so `https://pto.example.com/events?status=open` is `/events`.
+
+A page with no `*` is a prefix. `/events` matches `/events` and `/events/123`. `/` matches every path. An empty `page_url` scores every active spec.
+
+A page that contains `*` is a glob. `*` is one path segment, and `**` is the rest:
+
+```yaml
+pages:
+  - /events/*/edit    # /events/123/edit
+  - /events/**        # /events/123/edit/extra
+```
+
+A hash route such as `https://pto.example.com/#/events/1` has path `/`, because the route lives in the fragment. Send the app route as `page_url` (`/events/1` or the full URL whose path is that route).
+
+`context` is for the rest: a feature flag, a component name, a build channel. It is appended to the description before embedding, and the prompt includes it. It does not choose specs. Set it on ingest with `--context`, on the widget's Context field, or as `context` in the JSON.
 
 ## MCP
 
@@ -167,7 +304,7 @@ specgap mcp
 
 Tools: `list_open_feedback`, `classify_feedback`, `triage`, `get_spec`, `deposit_spec`.
 
-`classify_feedback` takes either `feedback_id` (loads the item, stores the handoff) or `description` (returns a handoff and does not write a file).
+`classify_feedback` takes either `feedback_id` (loads the item, stores the handoff) or `description` (returns a handoff and does not write a file). Optional `context` is embedded with the description.
 
 ```json
 {
@@ -182,14 +319,31 @@ Tools: `list_open_feedback`, `classify_feedback`, `triage`, `get_spec`, `deposit
 
 The same classification function is `specgap.classify_feedback` for an in-process agent.
 
+## Widget
+
+`specgap serve` binds `127.0.0.1:8765` and serves a one-page form plus `POST /feedback`. That is a local demo on one machine.
+
+There is no login, no accounts, and no hosted SpecGap. A screenshot is a filesystem path or a base64 / data URL kept on the machine that runs `serve` (the form sends a data URL; the CLI stores an absolute path when the file exists). Request bodies are capped at 8 MB. CORS allows any origin so a page on that machine can post. It is not a drop-in embed to send testers.
+
 ## CI
 
 ```bash
 specgap validate
-specgap check
+specgap check --base origin/main
 ```
 
-`specgap check` fails when product code changed and the diff has no `specs/*.yaml` change and no `Spec-Id: FEAT-...` marker pointing at a deposited spec. Feedback, tests, and docs do not count as product code. See [SPEC_SCHEMA.md](SPEC_SCHEMA.md).
+Run this in the app repo, on the diff that contains product code. This library does not run `specgap check` on itself: editing the matcher would fail the link check.
+
+Recommended workflow:
+
+1. The agent deposits the spec, then writes the code the spec describes.
+2. A behavior change lands as a new `specs/<id>.yaml` with `supersedes` in the same change. Any `specs/*.yaml` change links the diff.
+3. A pure refactor, or a fix already covered by a deposited spec, cites that id. Put `Spec-Id: FEAT-0044` in the commit message or in the diff. `specgap check --base` reads commit messages in the range.
+4. Set `ci.code_paths` (for example `["src", "app"]`) so docs, generated files, and unrelated trees stay quiet. The built-in denylist already skips `specs/`, `feedback/`, `tests/`, `docs/`, `.github/`, and the root docs.
+
+The marker is a link, and the spec text is the contract. The check passes when the marker names any deposited id, including one that does not describe the diff. Use the marker only when that spec already covers the change.
+
+Feedback, tests, and docs do not count as product code. See [SPEC_SCHEMA.md](SPEC_SCHEMA.md).
 
 ```yaml
 # .github/workflows/specgap.yml in the app repo, not required for this library
@@ -203,6 +357,6 @@ See [SPEC_SCHEMA.md](SPEC_SCHEMA.md) for the field reference, immutability rules
 
 ## Status
 
-Library, CLI, local matcher, deposit hashes, CI link check, stdio MCP server, and a small widget are in the tree. Threshold fitting (`specgap tune`) is a placeholder. The widget is a local form, not a hosted embed.
+Library, CLI, local matcher, deposit hashes, CI link check, stdio MCP server, and a small local widget are in the tree. `specgap explain` and `specgap triage --verbose` show the top scoring lines. `specgap demo` runs offline. `specgap resolve` closes an item. Page patterns accept a glob. Threshold fitting (`specgap tune`) is a placeholder.
 
 MIT License

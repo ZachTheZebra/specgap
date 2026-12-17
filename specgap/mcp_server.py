@@ -33,6 +33,10 @@ _TOOLS = [
                 "viewport": {"type": "string"},
                 "persona": {"type": "string"},
                 "screenshot": {"type": "string"},
+                "context": {
+                    "type": "string",
+                    "description": "Extra text embedded with the description. Does not select specs.",
+                },
             },
         },
     },
@@ -154,6 +158,7 @@ class McpServer:
             viewport=arguments.get("viewport"),
             persona=arguments.get("persona"),
             screenshot=arguments.get("screenshot"),
+            context=arguments.get("context"),
             timestamp=datetime.now(timezone.utc),
         )
         return self._matcher().classify(item)

@@ -173,6 +173,65 @@ def test_serve_accepts_feedback(tmp_path: Path):
         server.shutdown()
 
 
+def test_demo_runs_without_a_model(capsys):
+    from specgap.cli import main
+
+    assert main(["demo"]) == 0
+    output = capsys.readouterr().out
+    assert "classification: specified" in output
+    assert "classification: out_of_scope" in output
+    assert "classification: unspecified" in output
+    assert "No model was downloaded" in output
+
+
+def test_explain_and_resolve(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    from specgap.cli import main
+    from specgap.models import Spec
+    from specgap.registry import deposit_spec
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "specgap.yaml").write_text(
+        "registry:\n  path: ./specs\nfeedback:\n  path: ./feedback\n"
+        "embedding:\n  provider: lexical\n"
+    )
+    deposit_spec(
+        tmp_path / "specs",
+        Spec.model_validate(
+            {
+                "spec_id": "FEAT-1",
+                "agent": "design-agent",
+                "feature": "Export",
+                "intent": "Download a CSV.",
+                "acceptance_criteria": ["Export button is visible when the user has the export permission"],
+                "non_goals": ["PDF export"],
+                "pages": ["/events"],
+                "created_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
+                "updated_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
+            }
+        ),
+    )
+    assert (
+        main(
+            [
+                "ingest",
+                "--text",
+                "The export button is not visible when the user has the export permission",
+                "--url",
+                "https://example.com/events",
+            ]
+        )
+        == 0
+    )
+    feedback_id = next((tmp_path / "feedback").glob("*.json")).stem
+    assert main(["explain", feedback_id]) == 0
+    assert main(["resolve", feedback_id]) == 0
+    stored = json.loads(next((tmp_path / "feedback").glob("*.json")).read_text())
+    assert stored["status"] == "resolved"
+    assert main(["triage"]) == 0
+
+
 def test_cli_validate_ingest_and_tune():
     validate = subprocess.run(
         [sys.executable, "-m", "specgap", "validate"],
@@ -194,3 +253,14 @@ def test_cli_validate_ingest_and_tune():
     assert tune.returncode == 0, tune.stderr
     assert "does not fit a threshold" in tune.stdout
     assert "0.72" in tune.stdout
+
+
+def test_example_screenshots_are_pngs():
+    for name, shot in (
+        ("FB-export-grayed", "feedback/screenshots/export-button.png"),
+        ("FB-pdf-export", "feedback/screenshots/pdf-request.png"),
+    ):
+        item = json.loads((ROOT / "feedback" / f"{name}.json").read_text())
+        assert item["screenshot"] == shot
+        assert item["status"] == "new"
+        assert (ROOT / shot).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")

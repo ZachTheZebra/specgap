@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from specgap.matcher import Matcher, decide, page_path
+from specgap.matcher import Matcher, covers, decide, page_path
 from specgap.models import Feedback, Spec
 
 
@@ -157,3 +157,53 @@ def test_page_path_drops_query_and_host():
     assert page_path("https://pto.example.com/events?status=open") == "/events"
     assert page_path("https://pto.example.com") == "/"
     assert page_path("/events/") == "/events"
+    assert page_path("https://pto.example.com/#/events/1") == "/"
+
+
+def test_page_globs_match_one_segment_or_the_rest():
+    spec = _spec(pages=["/events/*/edit"])
+    broad = _spec(pages=["/events/**"])
+    assert covers(spec, "https://pto.example.com/events/123/edit")
+    assert not covers(spec, "https://pto.example.com/events/123")
+    assert not covers(spec, "https://pto.example.com/events/123/edit/extra")
+    assert covers(broad, "https://pto.example.com/events/123/edit/extra")
+    assert covers(_spec(pages=["/events"]), "https://pto.example.com/events/123")
+
+
+def test_context_is_embedded_with_the_description():
+    seen: list[str] = []
+
+    class RecordingEmbedder:
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            seen.extend(texts)
+            return [[1.0, 0.0, 0.0] for _ in texts]
+
+    item = _feedback("grayed out")
+    item.context = "component=ExportButton flag=export_v2"
+    _matcher([_spec()], {}).embedder  # keep the helper's table unused
+    Matcher(
+        [_spec()],
+        RecordingEmbedder(),
+        threshold=0.72,
+        review_band=0.10,
+        ambiguity_margin=0.05,
+    ).classify(item)
+    assert seen[-1] == "grayed out\ncomponent=ExportButton flag=export_v2"
+
+
+def test_explain_ranks_acceptance_lines():
+    specs = [
+        _spec(
+            acceptance_criteria=["visible button", "csv download"],
+            non_goals=["pdf export", "excel export"],
+        )
+    ]
+    extra = {
+        "csv download": [0.6, 0.8, 0.0],
+        "excel export": [0.0, 0.2, 0.0],
+        "grayed out": [1.0, 0.0, 0.0],
+    }
+    explanation = _matcher(specs, extra).explain(_feedback("grayed out"))
+    assert [line.text for line in explanation.acceptance] == ["visible button", "csv download"]
+    assert explanation.acceptance[0].score > explanation.acceptance[1].score
+    assert explanation.non_goals[0].text == "pdf export"
