@@ -2,7 +2,7 @@
   "feedback_id": "FB-notifications",
   "description": "I can't turn email notifications off",
   "screenshot": null,
-  "page_url": "https://pto.example.com/settings",
+  "page_url": "https://app.example.com/settings",
   "viewport": "1440x900",
   "persona": "manager",
   "timestamp": "2026-12-17T15:05:00Z",

@@ -2,7 +2,7 @@
   "feedback_id": "FB-agent-export",
   "description": "the export button is grayed out",
   "screenshot": null,
-  "page_url": "https://pto.example.com/events",
+  "page_url": "https://app.example.com/events",
   "viewport": "1440x900",
   "persona": "accessibility-persona",
   "source": "agent",

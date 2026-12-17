@@ -2,7 +2,7 @@
   "feedback_id": "FB-email-schedule",
   "description": "Can you email me the export every Monday",
   "screenshot": null,
-  "page_url": "https://pto.example.com/events",
+  "page_url": "https://app.example.com/events",
   "viewport": "1440x900",
   "persona": "manager",
   "timestamp": "2026-12-17T15:07:00Z",

@@ -153,7 +153,7 @@ def test_serve_accepts_feedback(tmp_path: Path):
             data=json.dumps(
                 {
                     "description": "the export button is grayed out",
-                    "page_url": "https://pto.example.com/events",
+                    "page_url": "https://app.example.com/events",
                     "viewport": "1440x900",
                 }
             ).encode(),

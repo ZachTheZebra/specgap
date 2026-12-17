@@ -20,7 +20,7 @@ def _spec(spec_id: str = "FEAT-1", **overrides) -> Spec:
     return Spec.model_validate(data)
 
 
-def _feedback(description: str, page_url: str | None = "https://pto.example.com/events") -> Feedback:
+def _feedback(description: str, page_url: str | None = "https://app.example.com/events") -> Feedback:
     return Feedback(
         feedback_id="FB-1",
         description=description,
@@ -126,7 +126,7 @@ def test_page_filter_ignores_other_routes():
     assert on_events.classification == "unspecified"
 
     on_settings = _matcher(specs, extra).classify(
-        _feedback("notify me", "https://pto.example.com/settings")
+        _feedback("notify me", "https://app.example.com/settings")
     )
     assert on_settings.classification == "specified"
     assert on_settings.winning_spec_id == "FEAT-9"
@@ -154,20 +154,20 @@ def test_superseded_spec_cannot_win():
 
 
 def test_page_path_drops_query_and_host():
-    assert page_path("https://pto.example.com/events?status=open") == "/events"
-    assert page_path("https://pto.example.com") == "/"
+    assert page_path("https://app.example.com/events?status=open") == "/events"
+    assert page_path("https://app.example.com") == "/"
     assert page_path("/events/") == "/events"
-    assert page_path("https://pto.example.com/#/events/1") == "/"
+    assert page_path("https://app.example.com/#/events/1") == "/"
 
 
 def test_page_globs_match_one_segment_or_the_rest():
     spec = _spec(pages=["/events/*/edit"])
     broad = _spec(pages=["/events/**"])
-    assert covers(spec, "https://pto.example.com/events/123/edit")
-    assert not covers(spec, "https://pto.example.com/events/123")
-    assert not covers(spec, "https://pto.example.com/events/123/edit/extra")
-    assert covers(broad, "https://pto.example.com/events/123/edit/extra")
-    assert covers(_spec(pages=["/events"]), "https://pto.example.com/events/123")
+    assert covers(spec, "https://app.example.com/events/123/edit")
+    assert not covers(spec, "https://app.example.com/events/123")
+    assert not covers(spec, "https://app.example.com/events/123/edit/extra")
+    assert covers(broad, "https://app.example.com/events/123/edit/extra")
+    assert covers(_spec(pages=["/events"]), "https://app.example.com/events/123")
 
 
 def test_context_is_embedded_with_the_description():
@@ -243,7 +243,7 @@ def test_agent_source_does_not_change_the_label():
     assert human_handoff.classification == agent_handoff.classification == "specified"
     assert human_handoff.score == agent_handoff.score
     assert "Feedback from agent accessibility-persona" in agent_handoff.prompt
-    assert "Feedback (https://pto.example.com/events, persona unspecified)" in human_handoff.prompt
+    assert "Feedback (https://app.example.com/events, persona unspecified)" in human_handoff.prompt
     bad = dict(payload)
     bad["confidence"] = 1.2
     with pytest.raises(ValidationError):

@@ -2,7 +2,7 @@
   "feedback_id": "FB-columns",
   "description": "The columns look odd",
   "screenshot": null,
-  "page_url": "https://pto.example.com/events",
+  "page_url": "https://app.example.com/events",
   "viewport": "1440x900",
   "persona": "new-hire",
   "timestamp": "2026-12-17T15:02:00Z",

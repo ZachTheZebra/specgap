@@ -170,7 +170,7 @@ FB-export-grayed
     The feedback matches this acceptance criterion:
     Export button is visible when the user has the export permission
 
-    Feedback (https://pto.example.com/events, persona qa): the export button is grayed out
+    Feedback (https://app.example.com/events, persona qa): the export button is grayed out
     Screenshot: feedback/screenshots/export-button.png
 
     Fix the implementation so this criterion holds. Do not expand scope beyond the spec.
@@ -186,7 +186,7 @@ FB-export-grayed
     0.600  FEAT-0044  Downloading the event list as an Excel .xlsx workbook
 ```
 
-`specgap explain FB-agent-export` is that same grayed-out report from `accessibility-persona`. The label is still specified at 0.810. The prompt line reads `Feedback from agent accessibility-persona (https://pto.example.com/events, persona accessibility-persona): the export button is grayed out`.
+`specgap explain FB-agent-export` is that same grayed-out report from `accessibility-persona`. The label is still specified at 0.810. The prompt line reads `Feedback from agent accessibility-persona (https://app.example.com/events, persona accessibility-persona): the export button is grayed out`.
 
 `specgap explain FB-pdf-export` is the out-of-scope twin. The winning line is the PDF non-goal at 0.801, `routed_to` is `none`, and the prompt says the spec explicitly excludes it. The screenshot on that note is `feedback/screenshots/pdf-request.png`.
 
@@ -211,7 +211,7 @@ Ingest one note. `--context` is extra text embedded with the description (a feat
 
 ```bash
 specgap ingest --text "the export button is grayed out" \
-  --url https://pto.example.com/events \
+  --url https://app.example.com/events \
   --viewport 1440x900 \
   --persona qa \
   --context "component=ExportButton flag=export_v2"
@@ -263,7 +263,7 @@ Probes belong here so their findings are held to the original contract, includin
 
 ```bash
 specgap ingest --text "the export button is grayed out" \
-  --url https://pto.example.com/events \
+  --url https://app.example.com/events \
   --source agent \
   --agent-id accessibility-persona \
   --probe-type visual \
@@ -309,7 +309,7 @@ Change `threshold`, `review_band`, and `ambiguity_margin` in `specgap.yaml`. Re-
 
 ## Pages and extra context
 
-Page matching uses the URL path. The query string is dropped, so `https://pto.example.com/events?status=open` is `/events`.
+Page matching uses the URL path. The query string is dropped, so `https://app.example.com/events?status=open` is `/events`.
 
 A page with no `*` is a prefix. `/events` matches `/events` and `/events/123`. `/` matches every path. An empty `page_url` scores every active spec.
 
@@ -321,7 +321,7 @@ pages:
   - /events/**        # /events/123/edit/extra
 ```
 
-A hash route such as `https://pto.example.com/#/events/1` has path `/`, because the route lives in the fragment. Send the app route as `page_url` (`/events/1` or the full URL whose path is that route).
+A hash route such as `https://app.example.com/#/events/1` has path `/`, because the route lives in the fragment. Send the app route as `page_url` (`/events/1` or the full URL whose path is that route).
 
 `context` is for the rest: a feature flag, a component name, a build channel. It is appended to the description before embedding, and the prompt includes it. It does not choose specs. Set it on ingest with `--context`, on the widget's Context field, or as `context` in the JSON.
 

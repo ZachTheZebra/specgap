@@ -2,7 +2,7 @@
   "feedback_id": "FB-export-grayed",
   "description": "the export button is grayed out",
   "screenshot": "feedback/screenshots/export-button.png",
-  "page_url": "https://pto.example.com/events",
+  "page_url": "https://app.example.com/events",
   "viewport": "1440x900",
   "persona": "qa",
   "timestamp": "2026-12-17T15:00:00Z",

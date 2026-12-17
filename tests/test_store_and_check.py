@@ -49,7 +49,7 @@ def test_ingest_json_and_jsonl(tmp_path: Path):
     item = ingest_feedback(
         tmp_path,
         description="the export button is grayed out",
-        page_url="https://pto.example.com/events",
+        page_url="https://app.example.com/events",
         viewport="1440x900",
         persona="qa",
     )
