@@ -14,7 +14,7 @@ Specs are YAML files in the registry directory (`./specs` by default). One spec 
 | `non_goals` | yes | One or more explicit exclusions. A string uses the spec's `pages`. A mapping `{text, pages}` names the paths that exclusion governs. A non-goal that outscores the criteria is out of scope, not a design gap. |
 | `source_files` | no | Paths the spec is expected to touch. |
 | `pages` | yes | URL paths. At least one. A pattern with no `*` is a prefix: the feedback path equals it or sits under it. `/` matches only `/`. `/**` matches every path. `*` is one segment (`/events/*/edit`). `**` is the remainder (`/events/**`). Query strings are ignored. A pattern that matches `/`, `/a`, and `/a/b` is global. |
-| `implemented` | no | Defaults to true. Set `false` while the slice is specified and not built. A specified match then asks for the slice to be built. |
+| `implemented` | no | Omitted and `source_files` empty means the slice is not built. Omitted and `source_files` lists paths means it is built. Set the field to override. A specified match on an unbuilt spec asks for the slice to be built. |
 | `created_at` | yes | ISO-8601 timestamp. |
 | `updated_at` | yes | ISO-8601 timestamp, not earlier than `created_at`. |
 | `supersedes` | no | `spec_id` of the spec this one replaces. |
@@ -106,7 +106,7 @@ Also available in `specgap.yaml`:
 
 For each feedback item SpecGap embeds the description, with `context` on the following line when it is set, and compares it with cosine similarity to every acceptance criterion, non-goal, and intent on specs that cover the page.
 
-Page matching uses the URL path. `https://host/events?status=open` is `/events`. A hash route such as `https://host/#/events/1` is `/`, because the route is in the fragment. Send the app route as `page_url`. A pattern with no `*` stays a prefix match. There is no regex syntax.
+Page matching uses the URL path. `https://host/events?status=open` is `/events`. A comma-separated list keeps the first path. A trailing parenthetical is dropped. A bracket segment such as `[orgSlug]` is treated as `*`. A hash route such as `https://host/#/events/1` is `/`, because the route is in the fragment. Send the app route as `page_url`. A pattern with no `*` stays a prefix match. There is no regex syntax.
 
 Defaults: `threshold` 0.72, `review_band` 0.10 (floor 0.62), `ambiguity_margin` 0.05.
 
@@ -118,13 +118,17 @@ Defaults: `threshold` 0.72, `review_band` 0.10 (floor 0.62), `ambiguity_margin` 
 
 A sentence is scored only on its own pages. A global sentence, such as one with `/**`, can still match on any URL. When a sentence matches this URL through a pattern that is not global, a global sentence stays in the decision only if it leads by more than `ambiguity_margin`.
 
-A non-goal cannot win when the note denies it: its content words sit in the eight tokens after a cue such as `not`, `no`, or `never`.
+A non-goal cannot win when the note denies it. At least half of its content words, and at least two, have to sit after a cue such as `not`, `no`, or `never` in the same clause.
 
 When a non-goal clears the threshold and a page-specific acceptance criterion clears the review floor, the label stays `out_of_scope` and `attached` names that criterion. The prompt still says the excluded part is not a bug, and it names the other slice.
 
 When the winning score is under the threshold, the prompt says `Nearest sentence, not a decision`. A blank `page_url` is `needs_review` with no winning sentence.
 
-A specified match on a spec with `implemented: false` says the behavior is specified and not built. The prompt asks for that slice to be implemented.
+A specified match on a spec that is not built says the behavior is specified and not built. The prompt asks for that slice to be implemented.
+
+Under the threshold, a non-goal is the nearest sentence only when it leads the best acceptance criterion by more than `ambiguity_margin`. A smaller lead stays with the acceptance, so a non-goal that only protects the current slice does not outrank the next slice.
+
+A note that describes a 307 or other redirect to login, and that no page-specific sentence covers, says `Signed-out door`. A global exclusion does not count as coverage. The prompt does not ask for a new spec.
 
 `out_of_scope` is not a design gap. The prompt tells the caller the exclusion was written down.
 

@@ -244,7 +244,7 @@ This is the loop a team wires up. SpecGap stops at the handoff object. The agent
 3. **Feedback arrives** from the widget, `specgap ingest`, or a JSON file. Status stays `new`.
 4. **Triage.** `specgap triage` stores a handoff on each open item. `specgap explain FB-...` shows why, including the top three acceptance criteria and non-goals, and leaves the file alone.
 5. **Hand off.** Read `routed_to` and run `prompt`:
-   - `coding-agent` — the behavior was specified. The prompt names the criterion. A built spec asks for a fix. A spec with `implemented: false` asks for the slice to be built.
+   - `coding-agent` — the behavior was specified. The prompt names the criterion. A built spec asks for a fix. A spec with no `source_files`, or with `implemented: false`, asks for the slice to be built.
    - `design-agent` — nothing in the active specs covers it. Reconsider the spec. Deposit a new `spec_id` if the behavior should exist.
    - `none` — a non-goal won. Leave the code and the spec as they are.
    - `human-review` — the score is near the threshold, or a criterion and a non-goal are too close. A person decides before any agent edits.
@@ -300,13 +300,13 @@ Scores are cosine similarity against the lines of the specs that cover the page.
 | Best score in [0.62, 0.72) | needs review | human review |
 | Best score < 0.62 | unspecified | design / spec agent |
 
-A note that clears a non-goal at 0.72 and a page-specific criterion at 0.62 stays out of scope, and the handoff names the other spec on an `also:` line. Under 0.72, the handoff prints `nearest:` and says that sentence is not a decision. A blank page URL comes back needs review with no sentence. A specified match on a spec with `implemented: false` says the behavior is specified and not built.
+A note that clears a non-goal at 0.72 and a page-specific criterion at 0.62 stays out of scope, and the handoff names the other spec on an `also:` line. A non-goal with `pages: ["/**"]` competes on every URL, and the rest of that spec stays on its own pages. Under 0.72, the handoff prints `nearest:` and says that sentence is not a decision. A non-goal is that nearest sentence only when it leads the best criterion by more than 0.05. A blank page URL comes back needs review with no sentence. A 307 to login that no page-specific spec covers says signed-out door. A product-wide exclusion does not count as that coverage. A specified match on a spec that is not built says the behavior is specified and not built.
 
 Change `threshold`, `review_band`, and `ambiguity_margin` in `specgap.yaml`. Re-run `specgap triage --all` after you do. When a label looks wrong, `specgap explain <feedback_id>` prints the acceptance score, the non-goal score, the review floor (`threshold - review_band`), and the top three lines of each kind.
 
 ## Pages and extra context
 
-Page matching uses the URL path. The query string is dropped, so `https://app.example.com/events?status=open` is `/events`.
+Page matching uses the URL path. The query string is dropped, so `https://app.example.com/events?status=open` is `/events`. A comma-separated list keeps the first path. A trailing parenthetical is dropped. A bracket segment such as `[orgSlug]` is treated as `*`.
 
 A page with no `*` is a prefix. `/events` matches `/events` and `/events/123`. `/` matches only `/`. `/**` matches every path. A missing or blank `page_url` comes back needs review with no winning sentence.
 

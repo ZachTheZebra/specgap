@@ -14,6 +14,7 @@ def _spec(spec_id: str = "FEAT-1", **overrides) -> Spec:
         "acceptance_criteria": ["visible button"],
         "non_goals": ["pdf export"],
         "pages": ["/events"],
+        "source_files": ["src/export.ts"],
         "created_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
         "updated_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
     }
@@ -165,6 +166,21 @@ def test_page_path_drops_query_and_host():
     assert page_path("https://app.example.com") == "/"
     assert page_path("/events/") == "/events"
     assert page_path("https://app.example.com/#/events/1") == "/"
+    assert page_path("https://app.example.com/o/greenwood/directory (listDirectory)") == (
+        "/o/greenwood/directory"
+    )
+    assert page_path(
+        "https://app.example.com/o/greenwood/help, /o/greenwood/shop"
+    ) == "/o/greenwood/help"
+    assert page_path("https://app.example.com/o/[orgSlug]/memory") == "/o/*/memory"
+    assert covers(
+        _spec(pages=["/o/*/directory"]),
+        "https://app.example.com/o/greenwood/directory (listDirectory)",
+    )
+    assert covers(
+        _spec(pages=["/o/[orgSlug]/memory"]),
+        "https://app.example.com/o/greenwood/memory",
+    )
 
 
 def test_page_globs_match_one_segment_or_the_rest():
@@ -477,6 +493,168 @@ def test_an_unbuilt_spec_asks_for_the_slice():
     assert "Specified but not built" in handoff.prompt
     assert "Bug" not in handoff.prompt
     assert "Fix the implementation" not in handoff.prompt
+
+
+def test_empty_source_files_mean_the_slice_is_not_built():
+    spec = _spec(source_files=[])
+    assert spec.implemented is False
+    handoff = _matcher([spec], {"grayed out": [1.0, 0.0, 0.0]}).classify(_feedback("grayed out"))
+    assert "Specified but not built" in handoff.prompt
+
+
+def test_a_denied_teacher_login_cannot_win():
+    teacher = "A login for the teacher named on the class"
+    groups = "A class group's page is the class hub."
+    note = (
+        "Signed out, the officer pages /groups and /classes each return 307 to /login?next= "
+        "that path, with no heading and the body Redirecting. Neither response shows the class "
+        "people or the class shifts. This is one login wall, not a request for a teacher login "
+        "or a second organization role."
+    )
+    spec = _spec(
+        acceptance_criteria=[groups],
+        non_goals=[teacher],
+        pages=["/o/*/groups"],
+    )
+    handoff = _classify(
+        [spec],
+        {teacher: HIGH, groups: BAND, "Download a CSV.": [0.0, 1.0]},
+        note,
+        "https://app.example.com/o/greenwood/groups",
+    )
+    assert handoff.winning_text == groups
+    assert "Signed-out door" not in handoff.prompt
+
+
+def test_a_slice_guard_does_not_outrank_the_next_slice():
+    guard = "Writing new hours from this view"
+    written = "When the shift is done, one hour entry is written."
+    note = "Signing up for a volunteer slot should auto log those hours"
+    specs = [
+        _spec(
+            "READ-1",
+            feature="Read hours",
+            intent="See saved hours.",
+            acceptance_criteria=["The page lists saved hours."],
+            non_goals=[guard],
+            pages=["/o/*/volunteers"],
+        ),
+        _spec(
+            "WRITE-1",
+            feature="Write hours",
+            intent="A shift writes an hour entry.",
+            acceptance_criteria=[written],
+            non_goals=["Guessing hours from a free-text time"],
+            pages=["/o/*/volunteers"],
+            source_files=[],
+        ),
+    ]
+    handoff = _classify(
+        specs,
+        {
+            "The page lists saved hours.": LOW,
+            guard: [17.0, 18.0],
+            "See saved hours.": [0.0, 1.0],
+            written: [13.0, 15.0],
+            "Guessing hours from a free-text time": LOW,
+            "A shift writes an hour entry.": [0.0, 1.0],
+        },
+        note,
+        "https://app.example.com/o/greenwood/volunteers",
+    )
+    assert handoff.winning_spec_id == "WRITE-1"
+    assert handoff.winning_text == written
+    assert "Specified but not built" not in handoff.prompt
+
+
+def test_a_product_wide_exclusion_leaves_the_rest_of_the_spec_behind():
+    board = "A discussion board, comments, or chat."
+    homepage = "The company homepage says Start your PTO."
+    mail = "The lead of a group can email that group."
+    note = "Email or text a group, and also a moderated parent board."
+    specs = [
+        _spec(
+            "HOME-9",
+            feature="Company site",
+            intent="Company site.",
+            acceptance_criteria=[homepage],
+            non_goals=[{"text": board, "pages": ["/**"]}, "The word Buy on the company site"],
+            pages=["/"],
+        ),
+        _spec(
+            "MAIL-9",
+            feature="Group mail",
+            intent="Email a group.",
+            acceptance_criteria=[mail],
+            non_goals=["The lead emailing a different group"],
+            pages=["/o/*/mail"],
+        ),
+    ]
+    handoff = _classify(
+        specs,
+        {
+            homepage: HIGH,
+            board: OVER,
+            "The word Buy on the company site": HIGH,
+            "Company site.": [0.0, 1.0],
+            mail: BAND,
+            "The lead emailing a different group": LOW,
+            "Email a group.": [0.0, 1.0],
+        },
+        note,
+        "https://app.example.com/o/greenwood/mail",
+    )
+    assert handoff.classification == "out_of_scope"
+    assert handoff.winning_text == board
+    assert homepage not in (handoff.winning_text or "")
+    assert handoff.attached is not None
+    assert handoff.attached.text == mail
+
+
+def test_a_global_exclusion_does_not_cover_a_signed_out_door():
+    teacher = "A login for a teacher."
+    note = (
+        "Signed out, the president cannot open the year overview. "
+        "/o/greenwood/home returns 307 to /login with next set to that path."
+    )
+    spec = _spec(
+        intent=HOME_INTENT,
+        acceptance_criteria=[HOME_LINE],
+        non_goals=[{"text": teacher, "pages": ["/**"]}],
+        pages=["/"],
+    )
+    handoff = _classify(
+        [spec],
+        {HOME_LINE: HIGH, teacher: HIGH, HOME_INTENT: [0.0, 1.0]},
+        note,
+        "https://app.example.com/o/greenwood/home",
+    )
+    assert handoff.classification == "unspecified"
+    assert handoff.winning_text is None
+    assert handoff.considered_specs == []
+    assert "Signed-out door" in handoff.prompt
+    assert teacher not in handoff.prompt
+    assert "Start your PTO" not in handoff.prompt
+    assert "Design gap" not in handoff.prompt
+
+
+def test_a_login_redirect_with_no_spec_is_a_signed_out_door():
+    note = (
+        "Signed out, the president cannot open the year overview. "
+        "/o/greenwood/home, /site, /team, and /handoff each return 307 to /login "
+        "with next set to that path. Those jobs stay behind one sign-in door."
+    )
+    handoff = _classify(
+        [_spec(pages=["/events"])],
+        {"visible button": LOW, "pdf export": LOW, "Download a CSV.": [0.0, 1.0]},
+        note,
+        "https://app.example.com/o/greenwood/home",
+    )
+    assert handoff.classification == "unspecified"
+    assert handoff.winning_text is None
+    assert "Signed-out door" in handoff.prompt
+    assert "Design gap" not in handoff.prompt
+    assert "Reconsider the spec" not in handoff.prompt
 
 
 def test_blank_page_url_reviews_with_no_sentence():

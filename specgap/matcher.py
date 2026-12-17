@@ -48,11 +48,15 @@ def decide(
 
 
 def page_path(url: str) -> str:
-    parts = urlsplit(url)
+    raw = url.strip()
+    parts = urlsplit(raw)
     if parts.scheme or parts.netloc:
         path = parts.path or "/"
     else:
-        path = parts.path or url
+        path = parts.path or raw
+    path = path.split(",")[0].strip()
+    path = re.sub(r"\s*\([^)]*\)\s*$", "", path).strip()
+    path = re.sub(r"\[[^/\]]+\]", "*", path)
     if not path.startswith("/"):
         path = "/" + path
     if len(path) > 1:
@@ -72,6 +76,7 @@ def covers(spec: Spec, page_url: str | None) -> bool:
 
 
 def _page_match(page: str, path: str) -> bool:
+    page = re.sub(r"\[[^/\]]+\]", "*", page)
     if "*" not in page:
         return path == page or path.startswith(page + "/")
     return _glob_regex(page).match(path) is not None
@@ -129,19 +134,28 @@ _NEGATION = frozenset(
 def denies_exclusion(feedback: str, non_goal: str) -> bool:
     """True when the note denies this exclusion, so the line cannot win.
 
-    shortcut: an 8-token window after a negation cue, upgrade if a real note denies an exclusion outside that window.
+    shortcut: at least half the content words, and at least two, after a negation cue in the same clause. Upgrade if a real denial is split across sentences.
     """
     content = [token for token in _words(non_goal) if token not in _STOPWORDS]
     if len(content) < 2:
         return False
-    words = _words(feedback)
-    for index, word in enumerate(words):
-        if word not in _NEGATION:
-            continue
-        window = words[index + 1 : index + 9]
-        if all(token in window for token in content):
-            return True
+    needed = max(2, (len(content) + 1) // 2)
+    for clause in re.split(r"[.;!?]", feedback):
+        words = _words(clause)
+        for index, word in enumerate(words):
+            if word not in _NEGATION:
+                continue
+            window = words[index + 1 :]
+            if sum(1 for token in content if token in window) >= needed:
+                return True
     return False
+
+
+def _signed_out_door(text: str) -> bool:
+    lowered = text.lower()
+    redirect = "307" in lowered or "redirect" in lowered
+    door = "/login" in lowered or "to login" in lowered or "sign-in" in lowered or "signin" in lowered
+    return redirect and door
 
 
 def _words(text: str) -> list[str]:
@@ -254,6 +268,25 @@ class Matcher:
         for candidate in matched:
             candidate.score = cosine(vector, candidate.vector)
 
+        page_specific = [
+            candidate
+            for candidate in matched
+            if candidate.kind != "intent" and _page_specific(candidate.pages, path)
+        ]
+        if _signed_out_door(note) and not page_specific:
+            handoff = _handoff(
+                item,
+                "unspecified",
+                None,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                [],
+                _prompt(item, "unspecified", None, None, None, False, None),
+            )
+            return Explanation(handoff, [], [])
+
         if not matched:
             handoff = _handoff(
                 item,
@@ -298,7 +331,13 @@ class Matcher:
                 review_band=self.review_band,
                 ambiguity_margin=self.ambiguity_margin,
             )
-            winner = _winner(label, best_acceptance, best_non_goal)
+            winner = _winner(
+                label,
+                best_acceptance,
+                best_non_goal,
+                threshold=self.threshold,
+                margin=self.ambiguity_margin,
+            )
         score = winner.score if winner else max(acceptance_score, non_goal_score)
         nearest = winner is not None and score < self.threshold
         handoff = _handoff(
@@ -391,11 +430,21 @@ def _winner(
     label: str,
     best_acceptance: Candidate | None,
     best_non_goal: Candidate | None,
+    *,
+    threshold: float,
+    margin: float,
 ) -> Candidate | None:
     if label == "specified":
         return best_acceptance
     if label == "out_of_scope":
         return best_non_goal
+    if (
+        best_acceptance is not None
+        and best_non_goal is not None
+        and best_non_goal.score < threshold
+        and best_non_goal.score - best_acceptance.score <= margin
+    ):
+        return best_acceptance
     pair = [candidate for candidate in (best_acceptance, best_non_goal) if candidate]
     if not pair:
         return None
@@ -456,6 +505,13 @@ def _prompt(
             "Low confidence. A human should review before any agent edits code or spec.\n"
             "No page URL was provided, so no sentence was scored.\n"
             f"{header}"
+        )
+    if label == "unspecified" and winner is None and _signed_out_door(feedback_text(item)):
+        return (
+            f"Signed-out door. No active spec covers {page}.\n"
+            f"{header}\n"
+            "The note describes a redirect to login. "
+            "Do not write a spec for it, and do not patch the code as if this were a bug."
         )
     if label == "unspecified" and winner is None:
         return (

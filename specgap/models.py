@@ -79,7 +79,7 @@ class Spec(BaseModel):
     non_goals: list[SpecLine] = Field(min_length=1)
     source_files: list[str] = Field(default_factory=list)
     pages: list[str] = Field(min_length=1)
-    implemented: bool = True
+    implemented: bool | None = None
     created_at: datetime
     updated_at: datetime
     supersedes: str | None = None
@@ -126,6 +126,8 @@ class Spec(BaseModel):
             raise ValueError("updated_at is earlier than created_at")
         if self.supersedes == self.spec_id:
             raise ValueError("a spec cannot supersede itself")
+        if self.implemented is None:
+            self.implemented = bool(self.source_files)
         return self
 
 
