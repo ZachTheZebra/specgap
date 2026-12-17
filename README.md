@@ -2,7 +2,7 @@
 
 **Feedback that routes itself.**
 
-SpecGap is a feedback-capture and spec-matching tool for agentic coding workflows. Testers submit feedback with a screenshot. SpecGap reads the specs your agents deposited and decides whether the issue was specified, explicitly excluded, or never written down, then hands the result to the right agent.
+SpecGap is a feedback-capture and spec-matching tool for agentic coding workflows. Human testers and agent probes submit into the same system, usually with a screenshot or a short note. SpecGap reads the specs your agents deposited and decides whether the issue was specified, explicitly excluded, or never written down, then hands the result to the right agent.
 
 - **Specified but broken** routes to the coding agent with the failing acceptance criterion attached.
 - **Never specified** routes to the design or spec agent so the spec gets reconsidered, not patched.
@@ -14,6 +14,8 @@ No more dumping feedback into a pile and hoping the model guesses what to do wit
 ## The Problem
 
 When an AI coding agent builds a feature, feedback comes back as text: "the export button is grayed out." Was that in the spec? An edge case nobody thought of? Explicitly excluded? Today that judgment lives in the model's head at inference time, every time, from scratch, with no evidence. SpecGap makes it a lookup.
+
+The same gap shows up across sessions. Agents treat the code in front of them as the documentation. The next session rewrites a feature, tramples an earlier decision, or picks up work the last spec excluded. A deposited spec stays put. Changing the contract means depositing a new spec with `supersedes`. Later notes, from a person or from a probe, are scored against that record.
 
 ## How It Works
 
@@ -27,15 +29,21 @@ graph TD
     C -->|Low confidence| F[Human Review]
 ```
 
+Human notes and agent probes both enter the matcher above. A probe does not get its own queue.
+
 1. Upstream agents deposit specs before writing code. `specgap check` fails a diff that changes product code without a spec file or a `Spec-Id:` marker.
-2. Testers submit feedback through the local widget, the CLI, or a JSON file.
+2. People and agent probes submit feedback through the local widget, the CLI, a JSON file, or MCP.
 3. SpecGap embeds the feedback and scores it against every active spec covering that page.
 4. The agent graph receives a structured handoff: classification, winning spec id, similarity score, and a prompt.
 5. The agent acts on `routed_to`, then a person or the agent marks the item resolved or deposits an amended spec.
 
+## Why this matters
+
+The deposited spec is the contract later sessions are judged against, after the code has moved on. Acceptance criteria send a broken implementation to the coding agent. Non-goals keep excluded work out of scope, whether a tester or a sweep asks for it again. Anything that matches neither is unspecified, so it goes to the design agent instead of becoming an automatic code edit. "Was this supposed to be here?" is a lookup on those deposited lines.
+
 ## Why Non-Goals Matter
 
-Most spec formats capture what to build. SpecGap requires agents to declare what they will not build. "Please add PDF export" then matches a non-goal instead of becoming a design gap. No agent time wasted.
+Most spec formats capture what to build. SpecGap requires agents to declare what they will not build. "Please add PDF export" then matches a non-goal instead of becoming a design gap. A sweep that asks for the same thing takes that route too. No agent time wasted.
 
 ## Install
 
@@ -178,6 +186,8 @@ FB-export-grayed
     0.600  FEAT-0044  Downloading the event list as an Excel .xlsx workbook
 ```
 
+`specgap explain FB-agent-export` is that same grayed-out report from `accessibility-persona`. The label is still specified at 0.810. The prompt line reads `Feedback from agent accessibility-persona (https://pto.example.com/events, persona accessibility-persona): the export button is grayed out`.
+
 `specgap explain FB-pdf-export` is the out-of-scope twin. The winning line is the PDF non-goal at 0.801, `routed_to` is `none`, and the prompt says the spec explicitly excludes it. The screenshot on that note is `feedback/screenshots/pdf-request.png`.
 
 `specgap triage --open` classifies every item with status `new`, prints the handoff, and stores it. Add `--verbose` for the same top-three scores `explain` prints. `specgap triage --all` reclassifies items that are already triaged. Resolved items are skipped.
@@ -248,6 +258,8 @@ This is the loop a team wires up. SpecGap stops at the handoff object. The agent
 ### Agent sweeps
 
 Human testers and agent probes submit through the same ingest paths and are triaged the same way. `source` is `human` or `agent` and defaults to `human`. It does not change the similarity score or the label. `confidence` is the probe's own certainty, for filtering later. It is not the cosine score.
+
+Probes belong here so their findings are held to the original contract, including the non-goals. A sweep that files a real miss takes the coding route. A sweep that asks for excluded work stays out of scope. An idea that was never specified goes to the design agent, not straight into a code change.
 
 ```bash
 specgap ingest --text "the export button is grayed out" \
@@ -374,6 +386,6 @@ See [SPEC_SCHEMA.md](SPEC_SCHEMA.md) for the field reference, immutability rules
 
 ## Status
 
-Library, CLI, local matcher, deposit hashes, CI link check, stdio MCP server, and a small local widget are in the tree. `specgap explain` and `specgap triage --verbose` show the top scoring lines. `specgap demo` runs offline. `specgap resolve` closes an item. Page patterns accept a glob. Threshold fitting (`specgap tune`) is a placeholder.
+Library, CLI, local matcher, deposit hashes, CI link check, stdio MCP server, and a small local widget are in the tree. Human notes and agent probes share one triage path. `specgap explain` and `specgap triage --verbose` show the top scoring lines. `specgap demo` runs offline. `specgap resolve` closes an item. Page patterns accept a glob. Threshold fitting (`specgap tune`) is a placeholder.
 
 MIT License

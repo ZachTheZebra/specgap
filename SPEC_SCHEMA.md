@@ -73,7 +73,7 @@ Stored as one JSON object per file in `./feedback`. `specgap ingest --jsonl` rea
 | `status` | yes | `new`, `triaged`, or `resolved`. |
 | `handoff` | no | Written by triage. |
 
-The submitter does not say whether the issue was specified. Triage decides that from the specs. `source`, `agent_id`, `probe_type`, and `confidence` record who sent the note. Only `description` and `context` are embedded.
+The submitter does not say whether the issue was specified. Triage decides that from the specs. `source` puts human and agent notes on that one classification path, and it does not affect the similarity score. `agent_id`, `probe_type`, and `confidence` record who sent the note. Only `description` and `context` are embedded.
 
 `specgap explain <feedback_id>` prints the handoff plus the top three acceptance criteria and the top three non-goals with scores. It does not change `status` or `handoff`. `specgap triage --verbose` prints the same scores and does store the handoff. `specgap resolve <feedback_id>` sets `status` to `resolved`. Triage skips resolved items. Resolve does not edit a spec.
 
