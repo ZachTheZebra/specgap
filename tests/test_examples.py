@@ -22,6 +22,8 @@ EXPECTED = {
     "FB-notifications": ("specified", "FEAT-0050", "email notifications"),
     "FB-filename": ("specified", "FEAT-0044", "ISO timestamp"),
     "FB-email-schedule": ("out_of_scope", "FEAT-0044", "email"),
+    "FB-agent-export": ("specified", "FEAT-0044", "Export button is visible"),
+    "FB-agent-pdf": ("out_of_scope", "FEAT-0044", "PDF"),
 }
 
 

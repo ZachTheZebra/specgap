@@ -207,3 +207,44 @@ def test_explain_ranks_acceptance_lines():
     assert [line.text for line in explanation.acceptance] == ["visible button", "csv download"]
     assert explanation.acceptance[0].score > explanation.acceptance[1].score
     assert explanation.non_goals[0].text == "pdf export"
+
+
+def test_agent_source_does_not_change_the_label():
+    import pytest
+    from pydantic import ValidationError
+
+    human = _feedback("grayed out")
+    assert human.source == "human"
+    assert human.agent_id is None
+    assert human.confidence is None
+    legacy = Feedback.model_validate(
+        {
+            "feedback_id": "FB-old",
+            "description": "hello",
+            "timestamp": "2026-12-17T00:00:00Z",
+        }
+    )
+    assert legacy.source == "human"
+    payload = human.model_dump(mode="json")
+    payload.update(
+        {
+            "source": "agent",
+            "agent_id": "  accessibility-persona  ",
+            "probe_type": " visual ",
+            "confidence": 0.9,
+        }
+    )
+    agent = Feedback.model_validate(payload)
+    assert agent.agent_id == "accessibility-persona"
+    assert agent.probe_type == "visual"
+    matcher = _matcher([_spec()], {"grayed out": [1.0, 0.0, 0.0]})
+    human_handoff = matcher.classify(human)
+    agent_handoff = matcher.classify(agent)
+    assert human_handoff.classification == agent_handoff.classification == "specified"
+    assert human_handoff.score == agent_handoff.score
+    assert "Feedback from agent accessibility-persona" in agent_handoff.prompt
+    assert "Feedback (https://pto.example.com/events, persona unspecified)" in human_handoff.prompt
+    bad = dict(payload)
+    bad["confidence"] = 1.2
+    with pytest.raises(ValidationError):
+        Feedback.model_validate(bad)

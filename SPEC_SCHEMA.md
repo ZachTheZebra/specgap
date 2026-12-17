@@ -65,11 +65,15 @@ Stored as one JSON object per file in `./feedback`. `specgap ingest --jsonl` rea
 | `viewport` | no | For example `1440x900`. |
 | `persona` | no | Role or audience tag. |
 | `context` | no | Extra text embedded with the description: a feature flag, a component name, a channel. Blank becomes omitted. It does not select pages. |
+| `source` | no | `human` or `agent`. Defaults to `human` when the field is omitted, so older files still load. It does not change classification. |
+| `agent_id` | no | Identifier for the probing agent, such as `accessibility-persona`. Blank becomes omitted. |
+| `probe_type` | no | Free label such as `sweep`, `regression`, `exploratory`, or `visual`. Blank becomes omitted. |
+| `confidence` | no | The probe's own certainty, from 0.0 to 1.0. It is not the similarity score and does not change classification. |
 | `timestamp` | yes | ISO-8601. Filled by ingest when omitted. |
 | `status` | yes | `new`, `triaged`, or `resolved`. |
 | `handoff` | no | Written by triage. |
 
-The submitter does not say whether the issue was specified. Triage decides that from the specs.
+The submitter does not say whether the issue was specified. Triage decides that from the specs. `source`, `agent_id`, `probe_type`, and `confidence` record who sent the note. Only `description` and `context` are embedded.
 
 `specgap explain <feedback_id>` prints the handoff plus the top three acceptance criteria and the top three non-goals with scores. It does not change `status` or `handoff`. `specgap triage --verbose` prints the same scores and does store the handoff. `specgap resolve <feedback_id>` sets `status` to `resolved`. Triage skips resolved items. Resolve does not edit a spec.
 

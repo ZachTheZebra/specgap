@@ -37,6 +37,13 @@ _TOOLS = [
                     "type": "string",
                     "description": "Extra text embedded with the description. Does not select specs.",
                 },
+                "source": {"type": "string", "enum": ["human", "agent"]},
+                "agent_id": {"type": "string"},
+                "probe_type": {"type": "string"},
+                "confidence": {
+                    "type": "number",
+                    "description": "Probe certainty from 0 to 1. Does not affect classification.",
+                },
             },
         },
     },
@@ -159,6 +166,10 @@ class McpServer:
             persona=arguments.get("persona"),
             screenshot=arguments.get("screenshot"),
             context=arguments.get("context"),
+            source=arguments.get("source") or "human",
+            agent_id=arguments.get("agent_id"),
+            probe_type=arguments.get("probe_type"),
+            confidence=arguments.get("confidence"),
             timestamp=datetime.now(timezone.utc),
         )
         return self._matcher().classify(item)

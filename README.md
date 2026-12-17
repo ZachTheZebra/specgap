@@ -245,7 +245,22 @@ This is the loop a team wires up. SpecGap stops at the handoff object. The agent
    - `human-review` — the score is near the threshold, or a criterion and a non-goal are too close. A person decides before any agent edits.
 6. **Close the loop.** `specgap resolve FB-...` sets status to `resolved` after the fix or the decision lands. Resolve does not edit a spec. A behavior change is a new spec with `supersedes`, then `specgap deposit`.
 
-The same object is `specgap.classify_feedback` in process, and the MCP tool `classify_feedback` (pass `feedback_id` to store the handoff, or `description` for a one-off). Both accept `context`.
+### Agent sweeps
+
+Human testers and agent probes submit through the same ingest paths and are triaged the same way. `source` is `human` or `agent` and defaults to `human`. It does not change the similarity score or the label. `confidence` is the probe's own certainty, for filtering later. It is not the cosine score.
+
+```bash
+specgap ingest --text "the export button is grayed out" \
+  --url https://pto.example.com/events \
+  --source agent \
+  --agent-id accessibility-persona \
+  --probe-type visual \
+  --confidence 0.9
+```
+
+A JSON file, JSONL, the local widget, and MCP `classify_feedback` accept `source`, `agent_id`, `probe_type`, and `confidence`. When the source is `agent`, the handoff names that agent and the prompt starts with `Feedback from agent <agent_id>`.
+
+The same object is `specgap.classify_feedback` in process, and the MCP tool `classify_feedback` (pass `feedback_id` to store the handoff, or `description` for a one-off). Both accept `context` and the provenance fields.
 
 ## Example corpus
 
@@ -263,6 +278,8 @@ The specs in `specs/` and the notes in `feedback/` are enough to see every route
 | "Can you email me the export every Monday" | out of scope | nobody |
 | "The columns look odd" | unspecified | design / spec agent |
 | "The filter area is confusing" | needs review | human review |
+| "the export button is grayed out" from `accessibility-persona` | specified (`FEAT-0044`) | coding agent |
+| "Please add PDF export" from `edge-case-sweeper` | out of scope | nobody |
 
 ## Routing rules
 

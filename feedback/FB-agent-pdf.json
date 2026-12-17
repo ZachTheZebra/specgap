@@ -1,0 +1,15 @@
+{
+  "feedback_id": "FB-agent-pdf",
+  "description": "Please add PDF export",
+  "screenshot": null,
+  "page_url": "https://pto.example.com/events",
+  "viewport": "1440x900",
+  "persona": "edge-case-sweeper",
+  "source": "agent",
+  "agent_id": "edge-case-sweeper",
+  "probe_type": "sweep",
+  "confidence": 0.55,
+  "timestamp": "2026-12-17T16:01:00Z",
+  "status": "new",
+  "handoff": null
+}

@@ -297,7 +297,12 @@ def _prompt(
     page = item.page_url or "unknown page"
     persona = item.persona or "unspecified"
     screenshot = item.screenshot or "none"
-    header = f"Feedback ({page}, persona {persona}): {item.description}\nScreenshot: {screenshot}"
+    if item.source == "agent":
+        who = item.agent_id or "unspecified"
+        lead = f"Feedback from agent {who} ({page}, persona {persona}): {item.description}"
+    else:
+        lead = f"Feedback ({page}, persona {persona}): {item.description}"
+    header = f"{lead}\nScreenshot: {screenshot}"
     if item.context:
         header += f"\nContext: {item.context}"
     if label == "unspecified" and winner is None and not item.page_url:

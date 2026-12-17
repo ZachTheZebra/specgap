@@ -255,6 +255,58 @@ def test_cli_validate_ingest_and_tune():
     assert "0.72" in tune.stdout
 
 
+def test_ingest_accepts_agent_provenance(tmp_path, monkeypatch):
+    from specgap.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "specgap.yaml").write_text(
+        "registry:\n  path: ./specs\nfeedback:\n  path: ./feedback\n"
+        "embedding:\n  provider: lexical\n"
+    )
+    (tmp_path / "feedback").mkdir()
+    assert (
+        main(
+            [
+                "ingest",
+                "--text",
+                "the export button is grayed out",
+                "--url",
+                "https://example.com/events",
+                "--source",
+                "agent",
+                "--agent-id",
+                "accessibility-persona",
+                "--probe-type",
+                "visual",
+                "--confidence",
+                "0.9",
+            ]
+        )
+        == 0
+    )
+    stored = json.loads(next((tmp_path / "feedback").glob("*.json")).read_text())
+    assert stored["source"] == "agent"
+    assert stored["agent_id"] == "accessibility-persona"
+    assert stored["probe_type"] == "visual"
+    assert stored["confidence"] == 0.9
+    assert stored["status"] == "new"
+
+
+def test_shipped_notes_keep_a_source():
+    from specgap.feedback_store import load_feedback
+
+    items = {item.feedback_id: item for item in load_feedback(ROOT / "feedback")}
+    assert items["FB-export-grayed"].source == "human"
+    assert items["FB-export-grayed"].agent_id is None
+    agent = items["FB-agent-export"]
+    assert agent.source == "agent"
+    assert agent.agent_id == "accessibility-persona"
+    assert agent.probe_type == "visual"
+    assert agent.confidence == 0.9
+    assert items["FB-agent-pdf"].agent_id == "edge-case-sweeper"
+    assert items["FB-agent-pdf"].status == "new"
+
+
 def test_example_screenshots_are_pngs():
     for name, shot in (
         ("FB-export-grayed", "feedback/screenshots/export-button.png"),

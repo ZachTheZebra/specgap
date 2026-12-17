@@ -14,7 +14,7 @@ from specgap.config import load_app_config, resolve_path
 from specgap.embedder import LexicalEmbedder, make_embedder
 from specgap.feedback_store import ingest_feedback, ingest_jsonl, ingest_mapping, load_feedback, save_feedback
 from specgap.matcher import Explanation, Matcher
-from specgap.models import Handoff, Spec
+from specgap.models import Feedback, Handoff, Spec
 from specgap.registry import RegistryError, active_specs, deposit_spec, load_specs, validate_registry
 
 
@@ -62,6 +62,10 @@ def _parser() -> argparse.ArgumentParser:
     ingest.add_argument("--persona")
     ingest.add_argument("--screenshot")
     ingest.add_argument("--context", help="extra text embedded with the description, such as a feature flag")
+    ingest.add_argument("--source", choices=("human", "agent"), default="human")
+    ingest.add_argument("--agent-id", help="probing agent id, for example accessibility-persona")
+    ingest.add_argument("--probe-type", help="sweep, regression, exploratory, visual, or another label")
+    ingest.add_argument("--confidence", type=float, help="probe certainty from 0 to 1; not the similarity score")
     ingest.set_defaults(func=cmd_ingest)
 
     triage = sub.add_parser("triage", parents=[common], help="classify feedback and store handoffs")
@@ -149,6 +153,10 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         viewport=args.viewport,
         persona=args.persona,
         context=args.context,
+        source=args.source,
+        agent_id=args.agent_id,
+        probe_type=args.probe_type,
+        confidence=args.confidence,
     )
     print(item.feedback_id)
     return 0
@@ -169,7 +177,7 @@ def cmd_triage(args: argparse.Namespace) -> int:
         item.status = "triaged"
         item.handoff = explanation.handoff
         save_feedback(feedback_dir, item)
-        print(format_handoff(explanation.handoff))
+        print(format_handoff(explanation.handoff, item))
         if args.verbose:
             print(
                 format_scores(
@@ -192,7 +200,7 @@ def cmd_explain(args: argparse.Namespace) -> int:
     if item is None:
         raise ValueError(f"unknown feedback {args.feedback_id}")
     explanation = _explain(cfg, specs_dir, [item], None)[0]
-    print(format_handoff(explanation.handoff))
+    print(format_handoff(explanation.handoff, item))
     print(
         format_scores(
             explanation,
@@ -260,8 +268,8 @@ def cmd_demo(_args: argparse.Namespace) -> int:
         review_band=0.10,
         ambiguity_margin=0.05,
     )
-    for explanation in matcher.explain_many(items):
-        print(format_handoff(explanation.handoff))
+    for item, explanation in zip(items, matcher.explain_many(items)):
+        print(format_handoff(explanation.handoff, item))
         print(
             format_scores(
                 explanation,
@@ -361,9 +369,15 @@ def _rank_lines(rows, limit: int) -> list[str]:
     return [f"    {row.score:.3f}  {row.spec_id}  {row.text}" for row in rows[:limit]]
 
 
-def format_handoff(handoff: Handoff) -> str:
-    lines = [
-        handoff.feedback_id,
+def format_handoff(handoff: Handoff, item: Feedback | None = None) -> str:
+    lines = [handoff.feedback_id]
+    if item is not None and item.source == "agent":
+        lines.append(f"  source: agent {item.agent_id or 'unspecified'}")
+        if item.probe_type:
+            lines.append(f"  probe: {item.probe_type}")
+        if item.confidence is not None:
+            lines.append(f"  probe confidence: {item.confidence:.2f}")
+    lines += [
         f"  classification: {handoff.classification}",
         f"  winning_spec: {handoff.winning_spec_id or '-'}",
         f"  match: {handoff.winning_text or '-'}",

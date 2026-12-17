@@ -51,6 +51,10 @@ def ingest_feedback(
     viewport: str | None = None,
     persona: str | None = None,
     context: str | None = None,
+    source: str = "human",
+    agent_id: str | None = None,
+    probe_type: str | None = None,
+    confidence: float | None = None,
     feedback_id: str | None = None,
     timestamp: datetime | None = None,
     status: str = "new",
@@ -63,6 +67,10 @@ def ingest_feedback(
         viewport=viewport,
         persona=persona,
         context=context,
+        source=source,  # type: ignore[arg-type]
+        agent_id=agent_id,
+        probe_type=probe_type,
+        confidence=confidence,
         timestamp=timestamp or datetime.now(timezone.utc),
         status=status,  # type: ignore[arg-type]
     )

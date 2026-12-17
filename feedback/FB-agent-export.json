@@ -1,0 +1,15 @@
+{
+  "feedback_id": "FB-agent-export",
+  "description": "the export button is grayed out",
+  "screenshot": null,
+  "page_url": "https://pto.example.com/events",
+  "viewport": "1440x900",
+  "persona": "accessibility-persona",
+  "source": "agent",
+  "agent_id": "accessibility-persona",
+  "probe_type": "visual",
+  "confidence": 0.9,
+  "timestamp": "2026-12-17T16:00:00Z",
+  "status": "new",
+  "handoff": null
+}

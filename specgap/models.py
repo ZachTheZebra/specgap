@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 Classification = Literal["specified", "unspecified", "out_of_scope", "needs_review"]
 Route = Literal["coding-agent", "design-agent", "human-review", "none"]
 FeedbackStatus = Literal["new", "triaged", "resolved"]
+FeedbackSource = Literal["human", "agent"]
 
 ROUTES: dict[Classification, Route] = {
     "specified": "coding-agent",
@@ -96,6 +97,10 @@ class Feedback(BaseModel):
     viewport: str | None = None
     persona: str | None = None
     context: str | None = None
+    source: FeedbackSource = "human"
+    agent_id: str | None = None
+    probe_type: str | None = None
+    confidence: float | None = Field(default=None, ge=0, le=1)
     timestamp: datetime
     status: FeedbackStatus = "new"
     handoff: Handoff | None = None
@@ -115,9 +120,9 @@ class Feedback(BaseModel):
             raise ValueError("description is required")
         return value
 
-    @field_validator("context")
+    @field_validator("context", "agent_id", "probe_type")
     @classmethod
-    def strip_context(cls, value: str | None) -> str | None:
+    def strip_optional(cls, value: str | None) -> str | None:
         if value is None:
             return None
         value = value.strip()
