@@ -68,6 +68,141 @@ embedding:
 
 Set `OPENAI_API_KEY`. `embedding.provider: lexical` is the same bag-of-words embedder the demo uses.
 
+## Use it in a project
+
+SpecGap is not on PyPI. Install it into the app, keep the specs in that app, and run the commands from the app root. SpecGap walks up from the working directory until it finds `specgap.yaml`, and paths in that file are relative to the file.
+
+### 1. Install
+
+Python 3.11 or newer. Pin the commit in CI so a later SpecGap change does not move the check under you.
+
+```bash
+python3.11 -m venv .venv
+.venv/bin/pip install "specgap @ git+https://github.com/ZachTheZebra/specgap.git"
+.venv/bin/specgap demo
+```
+
+### 2. Point it at the app
+
+Add `specgap.yaml` at the app root. `ci.code_paths` is the product tree. With it empty, every changed file outside a small denylist counts as product code, including `package.json`.
+
+```yaml
+registry:
+  path: ./specs
+feedback:
+  path: ./feedback
+embedding:
+  provider: fastembed
+  model: BAAI/bge-small-en-v1.5
+threshold: 0.72
+review_band: 0.10
+ambiguity_margin: 0.05
+ci:
+  code_paths:
+    - src
+    - app
+```
+
+Commit `specs/` and `specs/manifest.json`. Feedback can stay on the machine that captured it. Add `feedback/` to `.gitignore` when the notes are not part of the repo.
+
+### 3. Deposit the first spec
+
+Write the draft outside `specs/`. `specgap deposit` copies it to `specs/<spec_id>.yaml` and records a sha256 in `specs/manifest.json`. A file you drop into `specs/` yourself is not deposited, and `specgap validate` fails. Deposit also refuses a path that is already the registry file, so the draft has to live somewhere else.
+
+```yaml
+# drafts/FEAT-0001.yaml
+spec_id: FEAT-0001
+agent: design-agent
+feature: CSV export of event list
+intent: Users can download the current filtered event list as a CSV.
+acceptance_criteria:
+  - Export button is visible when the user has the export permission
+non_goals:
+  - Exporting the event list as a PDF file
+source_files:
+  - src/components/EventList.tsx
+pages:
+  - /events
+created_at: 2026-12-22T00:00:00Z
+updated_at: 2026-12-22T00:00:00Z
+```
+
+```bash
+.venv/bin/specgap deposit drafts/FEAT-0001.yaml
+.venv/bin/specgap validate
+```
+
+Commit the file deposit wrote and the manifest. Do not edit either after that. A behavior change is a new `spec_id` with `supersedes: FEAT-0001`, deposited the same way. The id it replaces has to already be in the manifest. Field rules are in [SPEC_SCHEMA.md](SPEC_SCHEMA.md).
+
+Leave `source_files` empty, or set `implemented: false`, when the slice is specified and not built yet. A match then asks for the slice instead of a bug fix.
+
+### 4. Link code to that spec
+
+`specgap check` fails a product diff that neither changes a `specs/*.yaml` file nor cites a deposited id. The citation is a line in the commit message or the diff:
+
+```text
+Spec-Id: FEAT-0001
+```
+
+Use that only when the named spec already covers the change. A new behavior is a new deposited spec in the same change, which links the diff by itself.
+
+```bash
+.venv/bin/specgap check --base origin/main
+```
+
+### 5. Take feedback and triage
+
+```bash
+.venv/bin/specgap ingest --text "the export button is grayed out" \
+  --url https://app.example.com/events \
+  --persona qa
+.venv/bin/specgap triage --open
+.venv/bin/specgap explain FB-...
+```
+
+The first triage downloads the local model, about 70 MB. Read `routed_to` and the prompt. The loop after that is [Agent workflow](#agent-workflow). To capture from the running app, use [Widget](#widget). To let an agent call the same tools, use [MCP](#mcp) with the venv's `specgap` on `PATH`.
+
+### 6. Run the check in CI
+
+`actions/checkout` needs full history. `specgap check` diffs against the pull request base, or against the commit before a push.
+
+```yaml
+# .github/workflows/specgap.yml in the app repo
+name: specgap
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  specgap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install "specgap @ git+https://github.com/ZachTheZebra/specgap.git@<commit>"
+      - run: specgap validate
+      - name: Link product code to a deposited spec
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            git fetch origin "$BASE_REF"
+            specgap check --base "origin/$BASE_REF"
+          elif [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            echo "no parent commit; skipping link check"
+          else
+            specgap check --base "$BEFORE"
+          fi
+```
+
+Replace `<commit>` with the SpecGap SHA you installed. `specgap validate` fails when a spec file has no manifest hash, or when a deposited file was edited in place.
+
 ## Quick Start
 
 From this repo, after install:
@@ -228,7 +363,7 @@ specgap ingest --watch ./inbox
 Deposit a new spec. The id is frozen after this; amendments are a new file with `supersedes`.
 
 ```bash
-specgap deposit specs/FEAT-0099.yaml
+specgap deposit drafts/FEAT-0099.yaml
 ```
 
 The capture widget is under [Widget](#widget). `specgap serve` hosts it at http://127.0.0.1:8765.
@@ -239,7 +374,7 @@ The capture widget is under [Widget](#widget). `specgap serve` hosts it at http:
 
 This is the loop a team wires up. SpecGap stops at the handoff object. The agent graph owns what happens after `routed_to`.
 
-1. **Deposit the spec** before the code: `specgap deposit specs/FEAT-0099.yaml`.
+1. **Deposit the spec** before the code. The draft stays outside `specs/`: `specgap deposit drafts/FEAT-0099.yaml`.
 2. **Write the code** the spec names. Commit the spec file with the code. When the deposited spec already covers the change, a `Spec-Id: FEAT-0099` line in the commit message is enough for `specgap check`.
 3. **Feedback arrives** from the widget, `specgap ingest`, or a JSON file. Status stays `new`.
 4. **Triage.** `specgap triage` stores a handoff on each open item. `specgap explain FB-...` shows why, including the top three acceptance criteria and non-goals, and leaves the file alone.
@@ -406,12 +541,12 @@ specgap validate
 specgap check --base origin/main
 ```
 
-Run this in the app repo, on the diff that contains product code. This library does not run `specgap check` on itself: editing the matcher would fail the link check.
+Run this in the app repo, on the diff that contains product code. Install and the workflow are in [Use it in a project](#use-it-in-a-project). This library does not run `specgap check` on itself: editing the matcher would fail the link check.
 
 Recommended workflow:
 
 1. The agent deposits the spec, then writes the code the spec describes.
-2. A behavior change lands as a new `specs/<id>.yaml` with `supersedes` in the same change. Any `specs/*.yaml` change links the diff.
+2. A behavior change lands as a new deposited spec with `supersedes` in the same change. Commit the YAML deposit wrote and `specs/manifest.json`. A `specs/*.yaml` change links the diff. `specgap validate` still fails if that file has no manifest hash.
 3. A pure refactor, or a fix already covered by a deposited spec, cites that id. Put `Spec-Id: FEAT-0044` in the commit message or in the diff. `specgap check --base` reads commit messages in the range.
 4. Set `ci.code_paths` (for example `["src", "app"]`) so docs, generated files, and unrelated trees stay quiet. The built-in denylist already skips `specs/`, `feedback/`, `tests/`, `docs/`, `.github/`, and the root docs.
 
@@ -419,11 +554,7 @@ The marker is a link, and the spec text is the contract. The check passes when t
 
 Feedback, tests, and docs do not count as product code. See [SPEC_SCHEMA.md](SPEC_SCHEMA.md).
 
-```yaml
-# .github/workflows/specgap.yml in the app repo, not required for this library
-- run: specgap validate
-- run: specgap check --base origin/main
-```
+The workflow to paste into the app repo is in [Use it in a project](#use-it-in-a-project). Checkout needs `fetch-depth: 0`, and the install should pin a SpecGap commit.
 
 ## Spec format
 
