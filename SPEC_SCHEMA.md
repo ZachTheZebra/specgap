@@ -106,7 +106,7 @@ Also available in `specgap.yaml`:
 
 For each feedback item SpecGap embeds the description, with `context` on the following line when it is set, and compares it with cosine similarity to every acceptance criterion, non-goal, and intent on specs that cover the page.
 
-Page matching uses the URL path. `https://host/events?status=open` is `/events`. A comma-separated list keeps the first path. A trailing parenthetical is dropped. A bracket segment such as `[orgSlug]` is treated as `*`. A hash route such as `https://host/#/events/1` is `/`, because the route is in the fragment. Send the app route as `page_url`. A pattern with no `*` stays a prefix match. There is no regex syntax.
+Page matching uses the URL path. `https://host/events?status=open` is `/events`. A comma-separated list keeps the first path. A trailing parenthetical is dropped. A bracket segment such as `[id]` is treated as `*`. A hash route such as `https://host/#/events/1` is `/`, because the route is in the fragment. Send the app route as `page_url`. A pattern with no `*` stays a prefix match. There is no regex syntax.
 
 Defaults: `threshold` 0.72, `review_band` 0.10 (floor 0.62), `ambiguity_margin` 0.05.
 

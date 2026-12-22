@@ -441,7 +441,7 @@ Change `threshold`, `review_band`, and `ambiguity_margin` in `specgap.yaml`. Re-
 
 ## Pages and extra context
 
-Page matching uses the URL path. The query string is dropped, so `https://app.example.com/events?status=open` is `/events`. A comma-separated list keeps the first path. A trailing parenthetical is dropped. A bracket segment such as `[orgSlug]` is treated as `*`.
+Page matching uses the URL path. The query string is dropped, so `https://app.example.com/events?status=open` is `/events`. A comma-separated list keeps the first path. A trailing parenthetical is dropped. A bracket segment such as `[id]` is treated as `*`.
 
 A page with no `*` is a prefix. `/events` matches `/events` and `/events/123`. `/` matches only `/`. `/**` matches every path. A missing or blank `page_url` comes back needs review with no winning sentence.
 

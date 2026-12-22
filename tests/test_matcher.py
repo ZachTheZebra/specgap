@@ -166,20 +166,20 @@ def test_page_path_drops_query_and_host():
     assert page_path("https://app.example.com") == "/"
     assert page_path("/events/") == "/events"
     assert page_path("https://app.example.com/#/events/1") == "/"
-    assert page_path("https://app.example.com/o/greenwood/directory (listDirectory)") == (
-        "/o/greenwood/directory"
+    assert page_path("https://app.example.com/o/sample/directory (listDirectory)") == (
+        "/o/sample/directory"
     )
     assert page_path(
-        "https://app.example.com/o/greenwood/help, /o/greenwood/shop"
-    ) == "/o/greenwood/help"
-    assert page_path("https://app.example.com/o/[orgSlug]/memory") == "/o/*/memory"
+        "https://app.example.com/o/sample/help, /o/sample/shop"
+    ) == "/o/sample/help"
+    assert page_path("https://app.example.com/o/[id]/memory") == "/o/*/memory"
     assert covers(
         _spec(pages=["/o/*/directory"]),
-        "https://app.example.com/o/greenwood/directory (listDirectory)",
+        "https://app.example.com/o/sample/directory (listDirectory)",
     )
     assert covers(
-        _spec(pages=["/o/[orgSlug]/memory"]),
-        "https://app.example.com/o/greenwood/memory",
+        _spec(pages=["/o/[id]/memory"]),
+        "https://app.example.com/o/sample/memory",
     )
 
 
@@ -278,9 +278,9 @@ HIGH = [4.0, 3.0]  # cosine 0.80
 LOW = [1.0, 4.0]  # cosine 0.24
 BAND = [20.0, 21.0]  # cosine 20/29, about 0.690
 OVER = [21.0, 20.0]  # cosine 21/29, about 0.724
-HOME_LINE = "The company homepage says Start your PTO."
-SIGNIN = "Sign-in finds the PTO from the account email."
-SCHOOLS = "There is no public directory of schools."
+HOME_LINE = "The company homepage says Start your club."
+SIGNIN = "Sign-in finds the club from the account email."
+CLUBS = "There is no public directory of clubs."
 HOME_INTENT = "Company site."
 
 
@@ -302,7 +302,7 @@ def _home() -> Spec:
         feature="Company site",
         intent=HOME_INTENT,
         acceptance_criteria=[HOME_LINE, SIGNIN],
-        non_goals=[SCHOOLS],
+        non_goals=[CLUBS],
         pages=["/"],
     )
 
@@ -324,12 +324,12 @@ def test_root_page_matches_only_the_root():
 
 def test_homepage_sentences_stay_on_the_root():
     spec = _home()
-    members = "The members table should not feature a “PTO member” column."
-    signed_out = "Signed out, the treasurer’s money pages return 307 to login."
-    missing = "Missing directory_households error."
+    members = "The members table should not feature a “club member” column."
+    signed_out = "Signed out, the billing pages return 307 to login."
+    missing = "Missing roster error."
 
     def run(hot: str, description: str, page: str):
-        vectors = {HOME_LINE: LOW, SIGNIN: LOW, SCHOOLS: LOW, HOME_INTENT: [0.0, 1.0]}
+        vectors = {HOME_LINE: LOW, SIGNIN: LOW, CLUBS: LOW, HOME_INTENT: [0.0, 1.0]}
         vectors[hot] = HIGH
         return _classify([spec], vectors, description, page)
 
@@ -343,12 +343,12 @@ def test_homepage_sentences_stay_on_the_root():
     assert signin_hit.winning_text != SIGNIN
     assert SIGNIN not in signin_hit.prompt
 
-    directory_hit = run(SCHOOLS, missing, "https://app.example.com/households")
+    directory_hit = run(CLUBS, missing, "https://app.example.com/roster")
     assert directory_hit.classification != "out_of_scope"
-    assert directory_hit.winning_text != SCHOOLS
-    assert SCHOOLS not in directory_hit.prompt
+    assert directory_hit.winning_text != CLUBS
+    assert CLUBS not in directory_hit.prompt
 
-    on_root = run(HOME_LINE, "Headline should say Start your PTO.", "https://app.example.com/")
+    on_root = run(HOME_LINE, "Headline should say Start your club.", "https://app.example.com/")
     assert on_root.classification == "specified"
     assert on_root.winning_text == HOME_LINE
 
@@ -401,7 +401,7 @@ def test_mixed_note_keeps_the_exclusion_and_names_the_other_spec():
             feature="Group mail",
             intent="Message a group.",
             acceptance_criteria=[mail],
-            non_goals=["A public directory of schools."],
+            non_goals=["A public directory of clubs."],
             pages=["/groups"],
         ),
     ]
@@ -412,7 +412,7 @@ def test_mixed_note_keeps_the_exclusion_and_names_the_other_spec():
             board: OVER,
             "Global exclusions.": [0.0, 1.0],
             mail: HIGH,
-            "A public directory of schools.": LOW,
+            "A public directory of clubs.": LOW,
             "Message a group.": [0.0, 1.0],
         },
         note,
@@ -520,7 +520,7 @@ def test_a_denied_teacher_login_cannot_win():
         [spec],
         {teacher: HIGH, groups: BAND, "Download a CSV.": [0.0, 1.0]},
         note,
-        "https://app.example.com/o/greenwood/groups",
+        "https://app.example.com/o/sample/groups",
     )
     assert handoff.winning_text == groups
     assert "Signed-out door" not in handoff.prompt
@@ -560,7 +560,7 @@ def test_a_slice_guard_does_not_outrank_the_next_slice():
             "A shift writes an hour entry.": [0.0, 1.0],
         },
         note,
-        "https://app.example.com/o/greenwood/volunteers",
+        "https://app.example.com/o/sample/volunteers",
     )
     assert handoff.winning_spec_id == "WRITE-1"
     assert handoff.winning_text == written
@@ -569,7 +569,7 @@ def test_a_slice_guard_does_not_outrank_the_next_slice():
 
 def test_a_product_wide_exclusion_leaves_the_rest_of_the_spec_behind():
     board = "A discussion board, comments, or chat."
-    homepage = "The company homepage says Start your PTO."
+    homepage = "The company homepage says Start your club."
     mail = "The lead of a group can email that group."
     note = "Email or text a group, and also a moderated parent board."
     specs = [
@@ -602,7 +602,7 @@ def test_a_product_wide_exclusion_leaves_the_rest_of_the_spec_behind():
             "Email a group.": [0.0, 1.0],
         },
         note,
-        "https://app.example.com/o/greenwood/mail",
+        "https://app.example.com/o/sample/mail",
     )
     assert handoff.classification == "out_of_scope"
     assert handoff.winning_text == board
@@ -615,7 +615,7 @@ def test_a_global_exclusion_does_not_cover_a_signed_out_door():
     teacher = "A login for a teacher."
     note = (
         "Signed out, the president cannot open the year overview. "
-        "/o/greenwood/home returns 307 to /login with next set to that path."
+        "/o/sample/home returns 307 to /login with next set to that path."
     )
     spec = _spec(
         intent=HOME_INTENT,
@@ -627,28 +627,28 @@ def test_a_global_exclusion_does_not_cover_a_signed_out_door():
         [spec],
         {HOME_LINE: HIGH, teacher: HIGH, HOME_INTENT: [0.0, 1.0]},
         note,
-        "https://app.example.com/o/greenwood/home",
+        "https://app.example.com/o/sample/home",
     )
     assert handoff.classification == "unspecified"
     assert handoff.winning_text is None
     assert handoff.considered_specs == []
     assert "Signed-out door" in handoff.prompt
     assert teacher not in handoff.prompt
-    assert "Start your PTO" not in handoff.prompt
+    assert "Start your club" not in handoff.prompt
     assert "Design gap" not in handoff.prompt
 
 
 def test_a_login_redirect_with_no_spec_is_a_signed_out_door():
     note = (
         "Signed out, the president cannot open the year overview. "
-        "/o/greenwood/home, /site, /team, and /handoff each return 307 to /login "
+        "/o/sample/home, /reports, /members, and /settings each return 307 to /login "
         "with next set to that path. Those jobs stay behind one sign-in door."
     )
     handoff = _classify(
         [_spec(pages=["/events"])],
         {"visible button": LOW, "pdf export": LOW, "Download a CSV.": [0.0, 1.0]},
         note,
-        "https://app.example.com/o/greenwood/home",
+        "https://app.example.com/o/sample/home",
     )
     assert handoff.classification == "unspecified"
     assert handoff.winning_text is None
